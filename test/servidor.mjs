@@ -145,4 +145,64 @@ try { configurar({ PEY_API_KEY: 'k' }); ok(false, 'modo real sin TERMINAL_TOKEN 
   const otro = await pedir(p, '/api/estado', { cab: { 'x-forwarded-for': '10.0.0.2' } }); ok(u.s === 429 && otro.s === 200, 'en Render el límite es por visitante, no compartido');
   srv.close(); peyFalso.close();
 }
+/* ============ 5) Link de pago, búsqueda por folio y reinicio del servidor ============ */
+{
+  let enviado = null, estado = 'PENDING', items = [], url = 'https://app.pey.mx/payment-link/LNK0000001';
+  const peyFalso = http.createServer(async (req, res) => {
+    const cuerpo = await new Promise(r => { let t = ''; req.on('data', c => t += c); req.on('end', () => r(t)); });
+    const mandar = (c, o) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.method === 'POST' && req.url === '/payment-link/create') { enviado = JSON.parse(cuerpo); return mandar(200, { id: 'LNK0000001', url }); }
+    if (req.url === '/payment-link/LNK0000001') return mandar(200, { id: 'LNK0000001', amount: 0.5, status: estado, transactions: [] });
+    if (req.url === '/transaction/api-key') return mandar(200, { items, nextToken: null });
+    if (req.url === '/transaction/codi/qr/QRVIEJO001') return mandar(200, { items: [{ id: 'T9', status: 'PAID', amount: 0.3, datePaid: 5 }] });
+    mandar(404, {});
+  });
+  const pp = await escuchar(peyFalso), A = { Authorization: 'Bearer tk' };
+  const srv = crearServidor(configurar({ PEY_API_KEY: 'k', PEY_API_URL: `http://127.0.0.1:${pp}`, TERMINAL_TOKEN: 'tk', RENDER_EXTERNAL_URL: 'https://tienda.example' })); const p = await escuchar(srv);
+  let r = await pedir(p, '/api/links', { metodo: 'POST', cuerpo: { monto: 0.5, folio: 'CD-AB12' } }); ok(r.s === 401, 'link sin clave de terminal: 401');
+  r = await pedir(p, '/api/links', { metodo: 'POST', cuerpo: { monto: 0.5, folio: 'CD-AB12' }, cab: A });
+  ok(r.s === 200 && r.j.url === url && enviado.amount === 0.5 && enviado.successUrl === 'https://tienda.example/' && enviado.backUrl.startsWith('https://') && enviado.clientReferenceId === 'CD-AB12', 'link real: monto, folio y regreso por HTTPS');
+  r = await pedir(p, '/api/links/LNK0000001', { cab: A }); ok(r.j.pagado === false, 'link sin pagar');
+  estado = 'PAID'; r = await pedir(p, '/api/links/LNK0000001', { cab: A }); ok(r.j.pagado === true && r.j.monto === 0.5, 'link pagado, con su monto');
+  url = 'javascript:alert(1)'; r = await pedir(p, '/api/links', { metodo: 'POST', cuerpo: { monto: 0.5 }, cab: A }); ok(r.s === 502, 'link que no es HTTPS: rechazado');
+  r = await pedir(p, '/api/folios/CD-AB12', { cab: A }); ok(r.j.encontrado === false, 'folio que no está en Pey');
+  items = [{ id: 'TX77', status: 'PAID', amount: 0.5, metadata: { externalMetadata: { folio: 'CD-AB12' } } }]; r = await pedir(p, '/api/folios/CD-AB12', { cab: A }); ok(r.j.encontrado && r.j.pagado && r.j.transactionId === 'TX77' && r.j.monto === 0.5, 'cobro perdido: se recupera por folio');
+  r = await pedir(p, '/api/qr/QRVIEJO001', { cab: A }); ok(r.j.pagado && r.j.monto === 0.3, 'QR de antes de un reinicio: se confirma con Pey y dice el monto');
+  srv.close(); peyFalso.close();
+}
+/* ============ 6) Quién pagó: banco y últimos 4 dígitos, nunca la CLABE completa ============ */
+{
+  const clabe = '012180001234564821'; let enviado = null, vistas = 0, creados = 0, rechazo = false;
+  const peyFalso = http.createServer(async (req, res) => {
+    const cuerpo = await new Promise(r => { let t = ''; req.on('data', c => t += c); req.on('end', () => r(t)); });
+    const mandar = (c, o) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.method === 'POST' && req.url === '/codi/pn') { if (rechazo) return mandar(400, { error: { message: 'Phone not registered in CoDi', type: 'INVALID_PARAMETER', requestId: 'x' } }); creados++; enviado = JSON.parse(cuerpo); return mandar(200, { transactionId: 'SICENTAVO01', codiId: '1' }); }
+    if (req.url === '/transaction/SICENTAVO01') return mandar(200, { id: 'SICENTAVO01', status: 'PAID', amount: 0.01, datePaid: 7, metadata: { clabe, bankCode: 40012, trackingKey: 'BNET0100251215', externalMetadata: { folio: 'CD-SI01' } } });
+    if (req.url === '/payment-link/LNKPAGADO1') return mandar(200, { id: 'LNKPAGADO1', amount: 1, status: 'PAID', transactions: [{ amount: 0.6, amountBreakdown: { base: 0.5, fee: 0.1 }, metadata: { clabe } }, { amount: 0.5 }] });
+    if (req.url.startsWith('/transaction/api-key')) { vistas++; return req.url.includes('nextToken=SIG%3D') ? mandar(200, { items: [{ id: 'TXVIEJA', status: 'PAID', amount: 0.01, metadata: { clabe, externalMetadata: { folio: 'CD-VIEJO' } } }], nextToken: null }) : mandar(200, { items: [{ id: 'TXOTRA', status: 'PENDING', amount: 5, metadata: {} }], nextToken: 'SIG=' }); }
+    mandar(404, {});
+  });
+  const pp = await escuchar(peyFalso), A = { Authorization: 'Bearer tk' };
+  const srv = crearServidor(configurar({ PEY_API_KEY: 'k', PEY_API_URL: `http://127.0.0.1:${pp}`, TERMINAL_TOKEN: 'tk' })); const p = await escuchar(srv);
+  let r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { monto: 0.01, celular: '5512345678', concepto: 'Acepto pagar compras de José Ñ', folio: 'CD-SI01' }, cab: A });
+  ok(r.s === 200 && enviado.concept === 'Acepto pagar compras de Jose N' && enviado.amount === 0.01, 'concepto sin acentos: ' + enviado.concept);
+  r = await pedir(p, '/api/cobros/SICENTAVO01', { cab: A }); ok(r.j.pagado && r.j.pagador.banco === '012' && r.j.pagador.cuenta === '4821' && r.j.pagador.rastreo === 'BNET0100251215', 'dice banco, últimos 4 dígitos y clave de rastreo');
+  ok(!r.t.includes(clabe), 'la CLABE completa no sale del servidor');
+  r = await pedir(p, '/api/cobros/SICENTAVO01', { cab: A }); ok(r.j.pagador && r.j.pagador.cuenta === '4821' && !r.t.includes(clabe), 'segunda consulta: mismos datos');
+  const dobles = await Promise.all([1, 2, 3].map(() => pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { monto: 0.01, celular: '5512345678', concepto: 'Doble', folio: 'CD-DOBLE' }, cab: A })));
+  ok(creados === 2 && new Set(dobles.map(d => d.j.transactionId)).size === 1, 'tres toques con el mismo folio: un solo cobro en Pey');
+  rechazo = true; r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { monto: 0.01, celular: '5500001111', folio: 'CD-MAL' }, cab: A }); ok(r.s === 400 && /Phone not registered/.test(r.j.error) && !/object Object/.test(r.j.error), 'muestra el motivo de Pey: ' + r.j.error);
+  rechazo = false; r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { monto: 0.01, celular: '5500001111', folio: 'CD-MAL' }, cab: A }); ok(r.s === 200, 'un cobro rechazado sí se puede volver a intentar');
+  r = await pedir(p, '/api/links/LNKPAGADO1', { cab: A }); ok(r.j.pagado && r.j.monto === 1 && r.j.pagador.cuenta === '4821' && !r.t.includes(clabe), 'link: suma lo que de verdad se pagó, sin comisiones');
+  r = await pedir(p, '/api/folios/CD-VIEJO', { cab: A }); ok(r.j.encontrado && r.j.transactionId === 'TXVIEJA' && vistas === 2 && !r.t.includes(clabe), 'folio en la segunda página de Pey');
+  srv.close(); peyFalso.close();
+}
+/* ============ 7) Tope diario de cobros reales ============ */
+{
+  const peyFalso = http.createServer((req, res) => { req.resume(); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ transactionId: 'TXTOPE0001', codiId: '1' })); });
+  const pp = await escuchar(peyFalso), A = { Authorization: 'Bearer tk' };
+  const srv = crearServidor(configurar({ PEY_API_KEY: 'k', PEY_API_URL: `http://127.0.0.1:${pp}`, TERMINAL_TOKEN: 'tk', COBROS_DIA: '2' })); const p = await escuchar(srv);
+  const codigos = []; for (let i = 0; i < 3; i++) codigos.push((await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { monto: 0.01, celular: '5512345678', folio: 'CD-T' + i }, cab: A })).s);
+  ok(codigos.join() === '200,200,429', 'tope diario: ' + codigos.join()); srv.close(); peyFalso.close();
+}
 console.log(fallos ? `\n${fallos} FALLAS` : '\nTodo en orden'); process.exit(fallos ? 1 : 0);

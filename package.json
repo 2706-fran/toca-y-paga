@@ -1,13 +1,18 @@
 {
   "name": "toca-y-paga",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Prototipo de pago con huella o palma sobre CoDi",
+  "description": "Pago delegado: compra con la palma, paga otra persona con CoDi",
   "type": "module",
   "scripts": {
     "start": "node server/server.mjs",
-    "test": "node test/servidor.mjs"
+    "test": "node test/servidor.mjs && node test/pantallas.cjs"
   },
-  "engines": { "node": ">=18" },
-  "devDependencies": { "standardwebhooks": "^1.0.0" }
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.0",
+    "standardwebhooks": "^1.0.0"
+  }
 }
