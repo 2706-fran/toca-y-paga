@@ -1,0 +1,111 @@
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import { crearServidor, configurar, verificarWebhook } from '../server/server.mjs';
+const require = createRequire(import.meta.url);
+const { Webhook } = require('standardwebhooks');
+let fallos = 0;
+const ok = (c, m) => { console.log((c ? 'OK   ' : 'FALLA') + ' ' + m); if (!c) fallos++; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const escuchar = srv => new Promise(r => srv.listen(0, '127.0.0.1', () => r(srv.address().port)));
+const pedir = async (puerto, ruta, { metodo = 'GET', cuerpo, cab = {} } = {}) => {
+  const r = await fetch(`http://127.0.0.1:${puerto}${ruta}`, { method: metodo, headers: { ...(cuerpo ? { 'Content-Type': 'application/json' } : {}), ...cab }, body: cuerpo && (typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo)) });
+  const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = null; } return { s: r.status, j, t, h: r.headers };
+};
+const bueno = { monto: 45.5, concepto: 'Café', celular: '5512345678', folio: 'CD-481920' };
+
+/* ============ 1) MODO SIMULADO ============ */
+{
+  const cfg = configurar({ MOCK_PAGO_MS: '300', MONTO_MAXIMO: '1000' });
+  const srv = crearServidor(cfg); const p = await escuchar(srv);
+  let r = await pedir(p, '/api/estado'); ok(r.s === 200 && r.j.modo === 'simulado' && r.j.montoMaximo === 1000, 'estado simulado ' + JSON.stringify(r.j));
+  ok(r.h.get('access-control-allow-origin') === '*', 'CORS abierto solo en modo simulado');
+  for (const [mal, texto] of [[{ ...bueno, monto: 0 }, 'monto 0'], [{ ...bueno, monto: 1001 }, 'monto sobre el tope'], [{ ...bueno, monto: 1.234 }, '3 decimales'], [{ ...bueno, celular: '55123' }, 'celular corto'], [{ ...bueno, monto: 'abc' }, 'monto no numérico']]) {
+    r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: mal }); ok(r.s === 400 && r.j.error, `rechaza ${texto}: ${r.j && r.j.error}`);
+  }
+  r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: '{no es json' }); ok(r.s === 400, 'rechaza JSON inválido');
+  r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: bueno }); ok(r.s === 200 && r.j.transactionId && /^\d{6,}$/.test(r.j.codiId), 'crea cobro simulado ' + r.j.transactionId);
+  const id = r.j.transactionId;
+  r = await pedir(p, '/api/cobros/' + id); ok(r.j.estado === 'PENDING' && r.j.pagado === false, 'al inicio está PENDING');
+  await sleep(450); r = await pedir(p, '/api/cobros/' + id); ok(r.j.pagado === true && r.j.estado === 'PAID', 'luego queda PAID');
+  r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { ...bueno, celular: '5500000000' } });
+  await sleep(450); const nunca = await pedir(p, '/api/cobros/' + r.j.transactionId); ok(nunca.j.pagado === false, 'celular terminado en 0000 nunca se aprueba (prueba de vencimiento)');
+  r = await pedir(p, '/api/cobros/NOEXISTE123'); ok(r.s === 404, 'cobro inexistente = 404');
+  r = await pedir(p, '/api/cobros/..%2F..%2Fx'); ok([400, 404].includes(r.s), 'id con caracteres raros rechazado');
+  r = await pedir(p, '/api/cobros', { metodo: 'OPTIONS' }); ok(r.s === 204, 'preflight CORS responde 204');
+  // estático
+  r = await pedir(p, '/'); ok(r.s === 200 && /Toca y Paga/.test(r.t) && r.h.get('x-content-type-options') === 'nosniff', 'sirve index.html');
+  r = await pedir(p, '/vendor/mediapipe/wasm/vision_wasm_internal.wasm', { cab: { 'Accept-Encoding': 'gzip' } }); ok(r.s === 200 && r.h.get('content-type') === 'application/wasm' && r.h.get('content-encoding') === 'gzip', `wasm con tipo y gzip (${r.h.get('content-length')} bytes comprimidos)`);
+  for (const ruta of ['/server/server.mjs', '/.git/config', '/%2e%2e/%2e%2e/etc/passwd', '/package.json', '/vendor/../server/server.mjs', '/README.md']) { r = await pedir(p, ruta); ok(r.s === 404, `no expone ${ruta}`); }
+  srv.close();
+}
+
+/* ============ 2) Con clave de terminal y límite de cobros ============ */
+{
+  const srv = crearServidor(configurar({ TERMINAL_TOKEN: 'secreto-terminal', MOCK_PAGO_MS: '50' })); const p = await escuchar(srv);
+  let r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: bueno }); ok(r.s === 401, 'sin clave de terminal: 401');
+  r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: bueno, cab: { Authorization: 'Bearer otra' } }); ok(r.s === 401, 'clave incorrecta: 401');
+  r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: bueno, cab: { Authorization: 'Bearer secreto-terminal' } }); ok(r.s === 200, 'clave correcta: 200');
+  r = await pedir(p, '/api/estado'); ok(r.j.requiereClave === true, 'estado avisa que requiere clave');
+  let ultimo; for (let i = 0; i < 32; i++) ultimo = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: bueno, cab: { Authorization: 'Bearer secreto-terminal' } });
+  ok(ultimo.s === 429, 'límite de cobros por minuto: 429');
+  srv.close();
+}
+try { configurar({ PEY_API_KEY: 'k' }); ok(false, 'modo real sin TERMINAL_TOKEN debe negarse'); } catch (e) { ok(/TERMINAL_TOKEN/.test(e.message), 'modo real sin TERMINAL_TOKEN se niega a arrancar'); }
+
+/* ============ 3) MODO REAL contra un "pey" falso que valida el esquema OpenAPI ============ */
+{
+  const llamadas = { pn: [], tx: 0 }; let modoFallo = 0;
+  const peyFalso = http.createServer(async (req, res) => {
+    const cuerpo = await new Promise(r => { let t = ''; req.on('data', c => t += c); req.on('end', () => r(t)); });
+    const mandar = (c, o) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.headers.authorization !== 'Bearer CLAVE_DE_PRUEBA') return mandar(401, { message: 'Unauthorized' });
+    if (modoFallo) return mandar(modoFallo, { message: 'falla simulada ' + modoFallo });
+    if (req.method === 'POST' && req.url === '/codi/pn') {
+      const b = JSON.parse(cuerpo), errores = [];
+      if (typeof b.amount !== 'number' || !(b.amount > 0) || b.amount > 1000000) errores.push('amount');
+      if (!/^[0-9]{10}$/.test(b.phoneNumber || '')) errores.push('phoneNumber');
+      if (b.concept !== undefined && typeof b.concept !== 'string') errores.push('concept');
+      if (b.expiration !== undefined && !(Number.isInteger(b.expiration) && b.expiration >= 360)) errores.push('expiration');
+      if (b.numRef !== undefined && !/^[0-9]{1,7}$/.test(b.numRef)) errores.push('numRef');
+      if (b.bankAccountId !== undefined && typeof b.bankAccountId !== 'string') errores.push('bankAccountId');
+      if (b.metadata) { if (Object.keys(b.metadata).length > 50) errores.push('metadata.size'); for (const [k, v] of Object.entries(b.metadata)) if (k.length > 40 || !['string', 'number', 'boolean'].includes(typeof v) || String(v).length > 500) errores.push('metadata.' + k); }
+      const extra = Object.keys(b).filter(k => !['amount', 'phoneNumber', 'concept', 'expiration', 'numRef', 'bankAccountId', 'metadata'].includes(k)); if (extra.length) errores.push('campos extra: ' + extra);
+      if (errores.length) return mandar(400, { message: 'esquema inválido: ' + errores.join(', ') });
+      llamadas.pn.push(b); return mandar(200, { transactionId: '01HXTESTULID0000000000TX01', codiId: '12345678901234567890' });
+    }
+    if (req.method === 'GET' && req.url === '/transaction/01HXTESTULID0000000000TX01') { llamadas.tx++; return mandar(200, { id: '01HXTESTULID0000000000TX01', status: llamadas.tx >= 3 ? 'PAID' : 'PENDING', amount: 45.5, datePaid: llamadas.tx >= 3 ? 1790000000 : undefined }); }
+    mandar(404, { message: 'no existe' });
+  });
+  const pp = await escuchar(peyFalso);
+  const cfg = configurar({ PEY_API_KEY: 'CLAVE_DE_PRUEBA', PEY_API_URL: `http://127.0.0.1:${pp}`, TERMINAL_TOKEN: 'tk', PEY_BANK_ACCOUNT_ID: '01HXBANKACCOUNT00000000001', PEY_WEBHOOK_SECRET: 'whsec_' + Buffer.from('secreto-de-prueba-largo-32-bytes!!').toString('base64') });
+  const srv = crearServidor(cfg); const p = await escuchar(srv); const A = { Authorization: 'Bearer tk' };
+  let r = await pedir(p, '/api/estado'); ok(r.j.modo === 'pey' && r.j.montoMaximo === 100, 'modo real: tope por defecto $100 → ' + JSON.stringify(r.j));
+  ok(r.h.get('access-control-allow-origin') === null, 'modo real sin ALLOWED_ORIGIN: sin CORS');
+  r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { ...bueno, monto: 100.01 }, cab: A }); ok(r.s === 400, 'modo real respeta el tope de $100');
+  r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { ...bueno, monto: 0.01 }, cab: A }); ok(r.s === 200 && r.j.modo === 'pey' && r.j.transactionId === '01HXTESTULID0000000000TX01' && r.j.codiId === '12345678901234567890', 'crea push en pey y devuelve ids');
+  const enviado = llamadas.pn[0];
+  ok(enviado && enviado.amount === 0.01 && enviado.phoneNumber === '5512345678' && enviado.numRef === '481920' && enviado.expiration === 360 && enviado.bankAccountId === '01HXBANKACCOUNT00000000001' && enviado.metadata.folio === 'CD-481920', 'cuerpo enviado a pey cumple el esquema: ' + JSON.stringify(enviado));
+  ok(!JSON.stringify(r.j).includes('CLAVE_DE_PRUEBA') && !r.t.includes('CLAVE_DE_PRUEBA'), 'la API key no aparece en la respuesta al navegador');
+  const id = r.j.transactionId;
+  r = await pedir(p, '/api/cobros/' + id, { cab: A }); ok(r.j.estado === 'PENDING' && !r.j.pagado, 'consulta 1: PENDING');
+  r = await pedir(p, '/api/cobros/' + id, { cab: A }); ok(!r.j.pagado, 'consulta 2: PENDING');
+  r = await pedir(p, '/api/cobros/' + id, { cab: A }); ok(r.j.pagado === true && r.j.fechaPago === 1790000000, 'consulta 3: PAID con fecha');
+  for (const [codigo, esperado] of [[400, 400], [429, 429], [500, 502], [503, 502]]) { modoFallo = codigo; r = await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { ...bueno, monto: 1 }, cab: A }); ok(r.s === esperado, `pey responde ${codigo} → nosotros ${r.s}`); }
+  modoFallo = 0;
+
+  /* webhooks firmados con la librería OFICIAL */
+  const secreto = cfg.secretoWebhook, wh = new Webhook(secreto);
+  const evento = JSON.stringify({ type: 'codi.pn.payment_received', transactionId: 'WEBHOOKTX0001', amount: 3, datePaid: 1790000123 });
+  const firmar = (cuerpo, idMsg = 'msg_1', fecha = new Date()) => ({ 'webhook-id': idMsg, 'webhook-timestamp': String(Math.floor(fecha / 1000)), 'webhook-signature': wh.sign(idMsg, fecha, cuerpo) });
+  ok(verificarWebhook(secreto, firmar(evento), evento) === true, 'verificación propia acepta la firma de la librería oficial');
+  r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento, cab: firmar(evento, 'msg_1') }); ok(r.s === 200 && !r.j.repetido, 'webhook válido: 200');
+  r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento, cab: firmar(evento, 'msg_1') }); ok(r.s === 200 && r.j.repetido === true, 'mismo webhook-id: se ignora (idempotente)');
+  const antes = llamadas.tx; r = await pedir(p, '/api/cobros/WEBHOOKTX0001', { cab: A }); ok(r.j.pagado === true && llamadas.tx === antes, 'el pago por webhook se refleja sin consultar a pey');
+  r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento.replace('"amount":3', '"amount":9999'), cab: firmar(evento, 'msg_2') }); ok(r.s === 401, 'cuerpo alterado: 401');
+  const otro = new Webhook('whsec_' + Buffer.from('otro-secreto-distinto-de-32-byte!').toString('base64'));
+  r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento, cab: { 'webhook-id': 'msg_3', 'webhook-timestamp': String(Math.floor(Date.now() / 1000)), 'webhook-signature': otro.sign('msg_3', new Date(), evento) } }); ok(r.s === 401, 'secreto equivocado: 401');
+  r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento, cab: firmar(evento, 'msg_4', new Date(Date.now() - 3600e3)) }); ok(r.s === 401, 'marca de tiempo de hace 1 hora: 401');
+  r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento }); ok(r.s === 401, 'sin firma: 401');
+  srv.close(); peyFalso.close();
+}
+console.log(fallos ? `\n${fallos} FALLAS` : '\nTodo en orden'); process.exit(fallos ? 1 : 0);

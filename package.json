@@ -1,0 +1,13 @@
+{
+  "name": "toca-y-paga",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Prototipo de pago con huella o palma sobre CoDi",
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.mjs",
+    "test": "node test/servidor.mjs"
+  },
+  "engines": { "node": ">=18" },
+  "devDependencies": { "standardwebhooks": "^1.0.0" }
+}

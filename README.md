@@ -1,56 +1,151 @@
 # Toca y Paga
 
-Prototipo de pago con **huella o palma** sobre **CoDi**. El cliente se registra una vez, el comercio captura el monto y el cliente toca el sensor. La biometría firma ese cobro exacto y se liquida por SPEI, con 0% de comisión.
+Prototipo de pago con **huella o palma de la mano** sobre **CoDi**. La persona se registra una vez, el comercio captura el monto y ella se identifica con su huella o su palma. La biometría firma ese cobro exacto.
 
-Es un solo archivo (`index.html`), sin dependencias ni servidor. Todo está en español de México.
+Todo está en español de México. La app es una sola página (`index.html`) y funciona sola, sin servidor. Si quieres cobros CoDi de verdad, se le suma un servidor pequeño (`server/server.mjs`) que habla con la API de [pey.mx](https://docs.pey.mx).
+
+## Tres formas de usarlo
+
+| Modo | Qué necesitas | Qué pasa con el dinero |
+|---|---|---|
+| **1. Solo la página** | Cualquier servidor de archivos, o GitHub Pages | Nada es real: cuentas, saldos y liquidación son simulados |
+| **2. Con servidor de prueba** | Node 18 o más | Cada cobro pasa por el servidor, que "aprueba" tras unos segundos. No mueve dinero |
+| **3. Con pey.mx** | Cuenta de pey, API key y un servidor con HTTPS | **Dinero real.** La persona aprueba el cobro CoDi en la app de su banco |
 
 ## Cómo probarlo
 
+Modo 1, solo la página:
+
 ```bash
-cd toca-y-paga
 python3 -m http.server 8000
 # abre http://localhost:8000
 ```
 
-- **Huella real:** WebAuthn solo funciona en `https://` o en `localhost`, y fuera de un iframe aislado. Abre la página desde un celular o una laptop con lector de huella (Touch ID, Windows Hello, huella de Android).
-- **Sin lector o dentro de un marco:** la app usa el **sensor simulado** (mantén presionado el círculo). El flujo de firma y de pago es el mismo.
-- **Cliente de ejemplo:** María Hernández ya viene registrada (huella y palma simuladas, PIN `1234`).
+Modos 2 y 3, con servidor (sirve también la página):
 
-## Flujo
+```bash
+npm start
+# abre http://localhost:8787
+```
 
-1. **Registro** (pestaña Registro): datos, CLABE con dígito verificador, huella, palma opcional, PIN y límite sin PIN.
-2. **Cobro** (pestaña Cobrar): teclado de monto, concepto, y se crea un cobro CoDi con folio, `nonce` y vigencia de 2 minutos.
-3. **Pago:** el cliente toca el sensor. Si el monto pasa de su límite, se pide también el PIN (3 intentos).
-4. **Liquidación:** orden por CoDi y liquidación por SPEI, con folio y clave de rastreo. Panel de movimientos y "Registro técnico" con cada paso.
+La página detecta sola al servidor que la sirve. Si el servidor está en otro sitio, en **Inicio → Conexión con CoDi** escribes su dirección y la clave de terminal.
+
+- **Huella real:** WebAuthn solo funciona en `https://` o en `localhost`, y fuera de un iframe aislado. Abre la página desde un celular o laptop con lector de huella.
+- **Sin lector:** la app usa el **sensor simulado** (mantén presionado el círculo).
+- **Persona de ejemplo:** María Hernández ya viene registrada (huella y palma simuladas, PIN `1234`).
+- **Palma con cámara:** pide permiso de cámara y necesita `https://` o `localhost`.
+
+## Cómo funciona la palma
+
+1. Un detector de manos (MediaPipe HandLandmarker, en `vendor/mediapipe/`) corre **en tu navegador**. La imagen no sale del equipo ni se guarda.
+2. Del detector salen 21 puntos de la mano. Con ellos se calculan **26 medidas de proporción** (largo de cada hueso entre la base de la palma y la punta de cada dedo, normalizado por el tamaño de la palma). Esa lista de números es la plantilla.
+3. Al registrar con cámara se toman 10 cuadros seguidos con la mano abierta y quieta, y se guarda la mediana. Con foto se usa un solo cuadro.
+4. Al pagar se compara contra las plantillas registradas. Si coincide con una persona, se autoriza. Si coincide con varias, la pantalla pide confirmar quién es. Si no coincide con nadie, se rechaza.
+
+### Límites que debes conocer
+
+Esto es **geometría de la mano vista con una cámara común**, no un lector de venas de palma.
+
+- **No está validado entre personas distintas.** Se probó que distingue una mano abierta de un puño y que reconoce la misma mano, pero no hay datos suficientes para medir con qué frecuencia confunde a dos personas. Antes de usarlo con gente real, mide con manos reales de varias personas.
+- **Se puede engañar con una foto de la mano.** Por eso subir foto al pagar está marcado "solo para la demo". Un sistema real necesita hardware que lea las venas o detección de vida.
+- **Los umbrales son ajustables.** Están en `index.html`: `UMBRAL_PALMA` (0.035) y `MARGEN_PALMA` (0.008). El **Registro técnico** muestra la distancia de cada intento contra cada persona, útil para calibrar: baja el umbral si dos personas se confunden, súbelo si a una misma persona no la reconoce.
+- **Con pey, el banco es la segunda llave.** Aunque la palma se confunda, el cobro solo se hace si la persona lo aprueba en su banco. Lo peor que pasa es una notificación que no esperaba.
+
+## Cobros reales con pey.mx
+
+### Cómo viaja un cobro
+
+```
+Terminal (la página)        Tu servidor               pey.mx            Banco de la persona
+  huella o palma  ──►  POST /api/cobros  ──►  POST /codi/pn  ──►  notificación CoDi
+                                                                   la persona aprueba
+  espera y consulta ◄─  GET /api/cobros/:id ◄─ GET /transaction/:id ◄─ pagado
+```
+
+1. La huella o la palma identifica a la persona. Ya tenemos su celular de cuando se registró.
+2. El servidor pide a pey un cobro CoDi por número de celular (`POST /codi/pn`).
+3. **La persona aprueba el cobro en la app de su banco.** La biometría de la terminal no sustituye esa aprobación: así lo exige CoDi.
+4. El servidor se entera del pago por consulta (cada 2 s desde la página) o por webhook, y la página muestra el recibo.
+
+### Preparar pey
+
+1. Entra a [portal.pey.mx](https://portal.pey.mx) y crea tu cuenta.
+2. En tu perfil, en **Finanzas**, crea una cuenta de pago. Una cuenta CoDi puede tardar unos 5 días hábiles en habilitarse con Banxico.
+3. Ve a **Desarrollador → Crear API Key** y guárdala.
+4. Opcional: crea un webhook con la URL pública `https://TU-SERVIDOR/api/webhooks/pey` y copia su secreto `whsec_…`. Sin webhook todo funciona igual, solo con consultas.
+
+Documentación: <https://docs.pey.mx/docs/tutorials/getting-started/create-an-api-key/>
+
+### Arrancar el servidor
+
+```bash
+export PEY_API_KEY="..."            # nunca en el repositorio ni en la página
+export TERMINAL_TOKEN="una-clave-larga-y-aleatoria"
+export PEY_BANK_ACCOUNT_ID="..."    # opcional: la cuenta que recibe el pago
+export PEY_WEBHOOK_SECRET="whsec_..."  # opcional
+npm start
+```
+
+| Variable | Para qué |
+|---|---|
+| `PEY_API_KEY` | Activa el modo real. Solo vive en el servidor |
+| `TERMINAL_TOKEN` | Clave que la terminal manda en cada llamada. **Obligatoria** en modo real |
+| `PEY_BANK_ACCOUNT_ID` | Cuenta de pey que recibe el cobro |
+| `PEY_WEBHOOK_SECRET` | Verifica la firma de los webhooks (Standard Webhooks) |
+| `MONTO_MAXIMO` | Tope por cobro en pesos. Por defecto 100 en modo real y 10,000 en simulado |
+| `ALLOWED_ORIGIN` | Si la página está en otro sitio (por ejemplo GitHub Pages), su origen exacto para CORS |
+| `PORT` | Puerto, 8787 por defecto |
+| `MOCK_PAGO_MS` | En modo simulado, cuánto tarda en "aprobarse" el pago (4000) |
+| `SERVIR_ESTATICO` | Pon `0` para que el servidor no sirva la página |
+
+Sin `PEY_API_KEY` el servidor arranca en **modo simulado**. Un celular que termina en `0000` nunca se aprueba, para probar el vencimiento.
+
+### Avisos importantes
+
+- **Es dinero real.** Pey documenta solo un entorno de producción, sin sandbox. Prueba con montos de centavos (por ejemplo $0.01) y con tu propio celular.
+- **La persona de ejemplo está bloqueada** en modo real: su celular no es de nadie.
+- **La API key jamás debe llegar a la página ni al repositorio.** Por eso existe el servidor. Si se filtra, revócala en el portal de pey.
+- **Usa HTTPS** para el servidor. Una página en HTTPS no puede llamar a un servidor en HTTP.
+- **Comisiones:** la red CoDi no cobra comisión por transacción, pero tu proveedor puede cobrar por su servicio. Revisa tu plan con pey. Por eso, en modo real la página no promete "$0.00 de comisión".
+- **No hay forma de cancelar** una solicitud CoDi ya enviada. Si el comercio deja de esperar, la solicitud sigue viva hasta que venza (6 minutos) y la persona aún podría aprobarla. La página lo avisa y marca el movimiento como "Sin confirmar".
+- **Esta integración se escribió contra la documentación y el OpenAPI de pey y se probó contra una imitación local**, no contra el servicio real. Haz la primera prueba tú, con un centavo, y revisa el Registro técnico.
+- La clave de terminal se guarda solo en `sessionStorage` (se borra al cerrar la pestaña). Para varias terminales reales, usa una clave por terminal y rótala.
+
+### Dónde ponerlo
+
+- **El servidor** necesita un lugar con Node 18+ y HTTPS: Render, Railway, Fly.io, un VPS con Caddy o nginx, etc. Configura las variables de entorno en su panel, no en archivos.
+- **La página** la sirve el mismo servidor, o puede ir en GitHub Pages (Settings → Pages → Deploy from branch `main`). En ese caso define `ALLOWED_ORIGIN=https://TU-USUARIO.github.io` en el servidor y escribe su dirección en Inicio → Conexión con CoDi.
 
 ## Qué es real y qué es simulado
 
 | Real | Simulado |
 |---|---|
-| Biometría del dispositivo con WebAuthn/FIDO2 (`userVerification: required`) | CoDi, SPEI, bancos, saldos |
-| El desafío es `SHA-256(folio, monto, concepto, destino, nonce, vigencia)`, así que la firma cubre el monto | Sensor de palma |
-| Verificación de la firma ECDSA/RSA, del origen, de los indicadores de usuario verificado y del contador | Huella, si eliges el sensor simulado (usa una llave de software) |
-| PIN con PBKDF2 (120 000 iteraciones), límite sin PIN, bloqueo a los 3 errores | Los tiempos de espera de la liquidación |
-| Vigencia del cobro y protección contra cobro repetido | |
+| Huella del dispositivo con WebAuthn/FIDO2 (`userVerification: required`) | Sensor de huella, si eliges el simulado (llave de software) |
+| El desafío es `SHA-256(folio, monto, concepto, destino, nonce, vigencia)`: la firma cubre el monto | Sensor de palma "simulado" |
+| Verificación de la firma, el origen, los indicadores de usuario verificado y el contador | CoDi, SPEI, bancos y saldos en los modos 1 y 2 |
+| Detector de manos y medidas de la palma, en el navegador | Los tiempos de espera de la liquidación |
+| PIN con PBKDF2 (120 000 iteraciones), límite sin PIN, bloqueo a los 3 errores | |
+| Cobro CoDi y aprobación en el banco, en el modo 3 | |
 
-## Cómo está organizado `index.html`
+## Cómo está organizado
 
-1. Utilidades (formato, CLABE, íconos)
-2. Almacenamiento (`localStorage`, con respaldo en memoria)
-3. Criptografía y biometría: `registrarReal`, `autorizarReal`, `crearLlaveSim`, `autorizarSim`
-4. **`CoDi`**: la frontera de integración. `crearCobro`, `desafio` y `liquidar` son lo único que habría que reemplazar por la integración real.
-5. Vistas (cada pantalla es una función que devuelve HTML)
-6. Acciones (registro, cobro, PIN, procesamiento)
-7. Arranque
+```
+index.html          la app completa (vistas, biometría, palma, módulo Remoto)
+vendor/mediapipe/   detector de manos (Apache-2.0), servido localmente
+server/server.mjs   servidor sin dependencias: puente a pey, webhooks, sirve la página
+test/servidor.mjs   pruebas del servidor (npm install && npm test)
+```
+
+Dentro de `index.html`: utilidades · almacenamiento · criptografía y biometría · motor de palma · **`CoDi`** (cobro simulado en el navegador) · **`Remoto`** (cobro por el servidor) · vistas · acciones · arranque.
 
 ## Del prototipo a producción
 
-- **CoDi/SPEI:** la integración real pasa por una institución participante (banco o IFPE) o un agregador. Hay que sustituir el objeto `CoDi`.
-- **Servidor FIDO2:** hoy la verificación corre en el navegador para que la demo funcione sin backend. En producción debe correr en un servidor (por ejemplo con SimpleWebAuthn) que guarde las llaves públicas y los contadores.
 - **Terminal con sensor:** una terminal certificada con lector de huella. Para "solo la palma" se necesita un lector dedicado (venas o infrarrojo) y su SDK.
-- **Identificación 1:N:** pagar sin decir quién eres obliga a comparar contra una base de plantillas biométricas. Es mucho más delicado que WebAuthn (1:1) y requiere cifrado, auditoría y revisión regulatoria. Esta demo identifica por credencial.
-- **Datos personales:** la biometría es dato personal sensible. Hacen falta aviso de privacidad, consentimiento expreso y un flujo de derechos ARCO (el prototipo ya incluye el borrado). Valida los detalles con asesoría legal.
-- **Antifraude:** límites diarios, detección de patrones, revocación remota de llaves y alertas al cliente.
+- **Servidor FIDO2:** hoy la firma se verifica en el navegador para que la demo funcione sin backend. En producción debe verificarse en un servidor que guarde llaves públicas y contadores.
+- **Identificación 1:N:** pagar sin decir quién eres obliga a comparar contra una base de plantillas. Es mucho más delicado que WebAuthn y requiere cifrado, auditoría y revisión regulatoria.
+- **Datos personales:** la biometría es dato personal sensible. Hacen falta aviso de privacidad, consentimiento expreso y derechos ARCO (el prototipo ya incluye el borrado). Valida los detalles con asesoría legal.
+- **Antifraude:** límites diarios, detección de patrones, revocación de llaves y alertas a la persona.
+- **Persistencia:** el servidor guarda los cobros en memoria. Para producción, usa una base de datos.
 
 ## Ideas para seguir
 

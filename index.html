@@ -2,6 +2,7 @@
 <html lang="es-MX">
 <head>
 <meta charset="utf-8">
+<meta name="tocaypaga-servidor" content="">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Toca y Paga</title>
 <meta name="claude:search" content="Prototipo interactivo en español de pagos sin comisión con huella dactilar o palma sobre CoDi. Permite registrar la biometría, capturar un cobro en un teclado de terminal, autorizarlo tocando un sensor y ver el comprobante con folio y clave de rastreo. Se ve como una app móvil en azul talavera con acento cempasúchil y un panel técnico lateral. Se parece a una terminal de cobro o a pagar con huella en el celular.">
@@ -242,6 +243,11 @@ details.tec .no{color:var(--err)}
 .mv-t small{display:block}
 .mv-m{font:700 16px var(--font-display);font-variant-numeric:tabular-nums}
 .mv-m.fallido{color:var(--err);font-size:13px}
+.mv-m.sinconf{color:var(--ink-2);font-size:13px}
+.conex{display:flex;flex-direction:column;gap:10px}
+.conex .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.conex .top b{font-size:15px}
+.conex small{display:block}
 
 /* ---------- Panel técnico ---------- */
 .log{display:none;flex-direction:column;width:360px;height:100%;max-height:880px;background:var(--surface);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);overflow:hidden;min-width:0}
@@ -602,6 +608,62 @@ const CoDi = {
   }
 };
 
+/* ---------- 4b. Servidor de cobros (opcional): cobros CoDi reales con pey.mx ----------
+   El navegador nunca ve la API key de pey. Habla con server/server.mjs, que es quien la guarda.
+   Sin servidor, todo sigue siendo simulado en el propio navegador. */
+const mmss = ms => { const t = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+const Remoto = {
+  url:'', token:'', info:null, error:'', buscando:false,
+  cargar() {
+    try { this.url = localStorage.getItem('tocaypaga.srv') || ''; } catch (e) {}
+    try { this.token = sessionStorage.getItem('tocaypaga.tk') || ''; } catch (e) {}   // la clave dura solo mientras la pestaña esté abierta
+  },
+  guardar() {
+    try { this.url ? localStorage.setItem('tocaypaga.srv', this.url) : localStorage.removeItem('tocaypaga.srv'); } catch (e) {}
+    try { this.token ? sessionStorage.setItem('tocaypaga.tk', this.token) : sessionStorage.removeItem('tocaypaga.tk'); } catch (e) {}
+  },
+  base() { return this.url.trim().replace(/\/+$/, ''); },
+  activo() { return !!this.info; },
+  real() { return !!this.info && this.info.modo === 'pey'; },
+  tope() { return this.info ? Math.min(MAX, Math.round(this.info.montoMaximo * 100)) : MAX; },
+  async llamar(ruta, { metodo = 'GET', cuerpo, ms = 8000 } = {}) {
+    const h = {}; if (cuerpo) h['Content-Type'] = 'application/json'; if (this.token) h.Authorization = 'Bearer ' + this.token;
+    let r;
+    try { r = await fetch(this.base() + ruta, { method:metodo, headers:h, body:cuerpo ? JSON.stringify(cuerpo) : undefined, cache:'no-store', signal:AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined }); }
+    catch (e) { throw { codigo:'RED', mensaje:'No se pudo conectar con el servidor de cobros. Si esta página está en HTTPS, el servidor también debe estar en HTTPS.' }; }
+    let j = null; try { j = await r.json(); } catch (e) {}
+    if (!r.ok) throw { codigo:'HTTP' + r.status, estado:r.status, mensaje:(j && j.error) || `El servidor respondió ${r.status}.` };
+    if (!j) throw { codigo:'RESPUESTA', mensaje:'El servidor respondió algo que no esperábamos.' };
+    return j;
+  },
+  async detectar({ silencioso = false } = {}) {
+    this.buscando = true; this.error = '';
+    try {
+      const j = await this.llamar('/api/estado', { ms:3500 });
+      if (!['pey', 'simulado'].includes(j.modo) || typeof j.montoMaximo !== 'number') throw { mensaje:'Ese sitio no parece ser un servidor de Toca y Paga.' };
+      this.info = j;
+    } catch (e) { this.info = null; if (!silencioso) this.error = e.mensaje || 'No se pudo conectar.'; }
+    this.buscando = false; return this.info;
+  },
+  crear(c, u) { return this.llamar('/api/cobros', { metodo:'POST', cuerpo:{ monto:c.monto / 100, concepto:c.concepto, celular:u.celular, folio:c.folio } }); },
+  /* Espera a que la persona apruebe en su banco. Consulta cada 2 s; tick() recibe los ms que faltan. */
+  async esperar(envio, p, tick) {
+    let ultimo = 0, fallos = 0;
+    for (;;) {
+      if (p.abortar) return { estado:'ABANDONO' };
+      const resta = envio.expira - Date.now();
+      if (resta < -4000) return { estado:'VENCIDO' };
+      tick(Math.max(0, resta));
+      if (Date.now() - ultimo >= 2000) {
+        ultimo = Date.now();
+        try { const r = await this.llamar('/api/cobros/' + encodeURIComponent(envio.transactionId), { ms:6000 }); fallos = 0; if (r.pagado) return { estado:'PAID', fechaPago:r.fechaPago }; }
+        catch (e) { if (e.estado === 401 || ++fallos >= 5) throw e; }
+      }
+      await sleep(500);
+    }
+  }
+};
+
 /* ---------- Datos iniciales ---------- */
 async function seedDB() {
   const maria = {
@@ -623,7 +685,7 @@ async function seedDB() {
 /* ---------- Estado de interfaz ---------- */
 const nuevoReg = () => ({ step:1, data:{ nombre:'', celular:'', bancoCodigo:'012', clabe:genClabe('012'), consent:false, pin:'', pin2:'', limite:'50000' },
                           clabeAuto:true, caps:0, huella:null, palma:null, palmaSim:false, error:'', busy:false, userId:null });
-const nuevoPay = () => ({ stage:'monto', monto:0, concepto:'', cobro:null, metodo:'huella', quien:null, error:'', busy:false, pasos:[], recibo:null, pin:'', pinTry:0, pend:null, opciones:null, palmaSim:false, fuente:null });
+const nuevoPay = () => ({ stage:'monto', monto:0, concepto:'', cobro:null, metodo:'huella', quien:null, error:'', busy:false, pasos:[], recibo:null, pin:'', pinTry:0, pend:null, opciones:null, palmaSim:false, fuente:null, remoto:false, envio:null, abortar:false });
 
 function log(tag, msg) {
   logs.unshift({ ts:Date.now(), tag, msg });
@@ -666,12 +728,29 @@ function vShell() {
   </div>`;
 }
 
+/* Con cobros reales no prometemos $0.00: la red CoDi no cobra por transacción, pero el proveedor (pey) puede cobrar por su servicio */
+const tileComision = t => Remoto.real() ? `<div class="tile"><small>${t}</small><b style="font-size:15px">Según tu plan</b></div>` : `<div class="tile"><small>${t}</small><b class="cero">$0.00</b></div>`;
+function vConexion() {
+  const a = Remoto.activo(), real = Remoto.real();
+  const badge = Remoto.buscando ? '<span class="badge">Buscando…</span>' : a ? `<span class="badge ${real ? 'warn' : 'ok'}">${real ? 'Cobros reales (pey.mx)' : 'Servidor de prueba'}</span>` : '<span class="badge">Sin servidor</span>';
+  return `<div class="card conex">
+    <div class="top"><b>Conexión con CoDi</b>${badge}</div>
+    <small>${a ? (real ? 'Cada cobro llega como solicitud CoDi al celular de la persona, que lo aprueba en su banco. El dinero se mueve de verdad.' : 'Cada cobro pasa por el servidor, que simula la aprobación en el banco unos segundos después. No mueve dinero.') : 'Sin servidor, todo se simula en este navegador. Con el servidor (carpeta <b>server</b>) el cobro sale como solicitud CoDi por pey.mx. La API key vive solo en el servidor.'}</small>
+    ${ui.srvAbierto ? `
+    <div class="field"><label for="f-srv">Dirección del servidor</label><input id="f-srv" data-rem="url" value="${esc(Remoto.url)}" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="Vacío = este mismo sitio"></div>
+    <div class="field"><label for="f-tk">Clave de terminal (si el servidor la pide)</label><input id="f-tk" data-rem="token" type="password" value="${esc(Remoto.token)}" autocomplete="off" placeholder="Solo dura mientras la pestaña esté abierta"></div>
+    ${Remoto.error ? `<div class="alert" role="alert">${esc(Remoto.error)}</div>` : ''}
+    <div class="row2"><button class="btn primary" data-act="srv-conectar" ${Remoto.buscando ? 'disabled' : ''}>Conectar</button>${a || Remoto.url ? '<button class="btn" data-act="srv-quitar">Desconectar</button>' : ''}</div>` :
+    `<button class="link" data-act="srv-panel">${a ? 'Cambiar conexión' : 'Conectar un servidor'}</button>`}
+  </div>`;
+}
+
 function vInicio() {
   const hoy = db.movs.filter(m => m.estado === 'ok' && new Date(m.ts).toDateString() === new Date().toDateString());
   const total = hoy.reduce((s, m) => s + m.monto, 0);
   return `
   <section class="hero">
-    <div><h1>Paga con tu huella o tu palma</h1><p>Sin tarjeta, sin celular y sin comisión. El cobro viaja por CoDi y llega al instante a la cuenta del comercio.</p></div>
+    <div><h1>Paga con tu huella o tu palma</h1><p>${Remoto.activo() ? 'Sin tarjeta. Tu huella o tu palma te identifican y apruebas el cobro CoDi en tu banco. Sin comisión por transacción CoDi.' : 'Sin tarjeta, sin celular y sin comisión. El cobro viaja por CoDi y llega al instante a la cuenta del comercio.'}</p></div>
     <div class="hero-art">${huellaSVG()}</div>
   </section>
   <div class="row2">
@@ -681,8 +760,9 @@ function vInicio() {
   <div class="stats">
     <div class="tile"><small>Personas registradas</small><b>${db.usuarios.length}</b></div>
     <div class="tile"><small>Cobrado hoy</small><b>${money(total)}</b></div>
-    <div class="tile"><small>Comisión pagada</small><b class="cero">$0.00</b></div>
+    ${tileComision("Comisión pagada")}
   </div>
+  ${vConexion()}
   <h2>Así funciona</h2>
   <ol class="pasos">
     <li><div><b>Te registras una vez</b><span>Dos minutos con tu huella o tu palma y tu CLABE. Sin tarjetas.</span></div></li>
@@ -696,7 +776,7 @@ function vInicio() {
     <li>${ic('bolt', 20)}<span>Arriba de tu límite también se pide un PIN. Puedes borrar tu registro cuando quieras.</span></li>
   </ul>
   <button class="link" data-act="info" data-arg="1">Ver cómo funciona por dentro</button>
-  <p class="note">Prototipo de hackatón. Las cuentas, saldos y pagos son ficticios y no hay conexión con CoDi ni con ningún banco.</p>`;
+  <p class="note">${Remoto.real() ? 'Prototipo de hackatón conectado a cobros reales: el dinero se mueve de verdad. Pruébalo con montos de centavos.' : Remoto.activo() ? 'Prototipo de hackatón. El servidor de prueba no mueve dinero: simula la aprobación en el banco.' : 'Prototipo de hackatón. Las cuentas, saldos y pagos son ficticios y no hay conexión con CoDi ni con ningún banco.'}</p>`;
 }
 
 /* ----- Registro ----- */
@@ -834,8 +914,9 @@ function vCobroMonto() {
   const p = ui.pay, n = db.usuarios.filter(u => u.huella || u.palma).length;
   const keys = ['1','2','3','4','5','6','7','8','9','00','0','del'];
   return `
-  <div class="card comercio"><div><small>Cobras como</small><b>${esc(db.comercio.nombre)}</b></div><div class="com-r"><small>Comisión CoDi</small><b class="cero">$0.00</b></div></div>
-  <div class="monto-wrap" aria-live="polite"><div class="monto" id="monto">${money(p.monto)}</div><small>Máximo ${money(MAX)} por cobro en esta demo</small></div>
+  <div class="card comercio"><div><small>Cobras como</small><b>${esc(db.comercio.nombre)}</b></div><div class="com-r">${Remoto.activo() ? `<small>Conexión</small><span class="badge ${Remoto.real() ? 'warn' : 'ok'}">${Remoto.real() ? 'Cobros reales' : 'Servidor de prueba'}</span>` : '<small>Comisión CoDi</small><b class="cero">$0.00</b>'}</div></div>
+  ${Remoto.real() ? '<p class="note">Cobros reales: la persona recibirá una solicitud CoDi en su celular y el dinero se mueve de verdad. Usa montos de centavos para probar.</p>' : ''}
+  <div class="monto-wrap" aria-live="polite"><div class="monto" id="monto">${money(p.monto)}</div><small>Máximo ${money(Remoto.tope())} por cobro ${Remoto.activo() ? 'según el servidor' : 'en esta demo'}</small></div>
   <div class="field"><label for="f-concepto">Concepto</label>
     <input id="f-concepto" data-pay="concepto" value="${esc(p.concepto)}" maxlength="40" placeholder="Ej. Tacos al pastor" autocomplete="off">
     <div class="chips">${['Tacos', 'Café', 'Tortillas', 'Refresco', 'Taxi'].map(c => `<button class="chip" data-act="concepto" data-arg="${c}">${c}</button>`).join('')}</div></div>
@@ -890,23 +971,26 @@ function vPin() {
 }
 function vProcesando() {
   const p = ui.pay;
-  return `<div class="ctr stack"><small>Procesando</small><div class="monto">${money(p.cobro.monto)}</div></div>
-  <ul class="proc" aria-live="polite">${p.pasos.map(s => `<li class="${s.s}"><span class="dot">${s.s === 'ok' ? ic('check', 18) : ''}</span><div><b>${esc(s.t)}</b><small>${esc(s.d)}</small></div></li>`).join('')}</ul>`;
+  const espera = p.remoto && p.envio && p.pasos[3] && p.pasos[3].s === 'run';
+  return `<div class="ctr stack"><small>${p.remoto ? 'Esperando al banco' : 'Procesando'}</small><div class="monto">${money(p.cobro.monto)}</div></div>
+  <ul class="proc" aria-live="polite">${p.pasos.map(s => `<li class="${s.s}"><span class="dot">${s.s === 'ok' ? ic('check', 18) : ''}</span><div><b>${esc(s.t)}</b><small>${esc(s.d)}</small></div></li>`).join('')}</ul>
+  ${espera ? `<div class="card ctr stack"><small>Pídele que abra la notificación de su banco y apruebe el cobro.<br>La solicitud vence en <b id="espera" style="color:var(--ink)">${mmss(p.envio.expira - Date.now())}</b></small>
+    <button class="btn ghost" data-act="dejar">Dejar de esperar</button></div>` : ''}`;
 }
 function vOk() {
   const r = ui.pay.recibo;
   const lbl = { desafio:'El desafío coincide con este cobro', origen:'El origen y el dominio son los esperados', biometria:'El dispositivo verificó a la persona (huella o palma)', contador:'El contador de firmas avanzó (anti-copia)', firma:'La firma ECDSA es válida con su llave pública' };
   return `
-  <div class="exito"><div class="big">${ic('check', 46)}</div><h2>Pago recibido</h2><div class="monto">${money(r.monto)}</div><small>Comisión $0.00 · liquidado por SPEI</small></div>
+  <div class="exito"><div class="big">${ic('check', 46)}</div><h2>Pago recibido</h2><div class="monto">${money(r.monto)}</div><small>${r.remoto ? 'Aprobado por el pagador en su banco (CoDi)' : 'Comisión $0.00 · liquidado por SPEI'}</small></div>
   <div class="recibo">
     <div class="r"><span>Pagó</span><span>${esc(r.pagador)}</span></div>
     <div class="r"><span>Cobró</span><span>${esc(r.comercio)}</span></div>
     <div class="r"><span>Concepto</span><span>${esc(r.concepto)}</span></div>
     <div class="r"><span>Método</span><span>${r.metodo === 'palma' ? 'Palma' : 'Huella'} (${r.fuente === 'camara' ? 'cámara' : r.fuente === 'foto' ? 'foto' : r.real ? 'dispositivo' : 'simulada'})</span></div>
-    <div class="r"><span>Folio CoDi</span><span class="mono">${r.folio}</span></div>
-    <div class="r"><span>Clave de rastreo</span><span class="mono">${r.claveRastreo}</span></div>
+    <div class="r"><span>${r.remoto ? 'Folio del cobro' : 'Folio CoDi'}</span><span class="mono">${r.folio}</span></div>
+    <div class="r"><span>${r.remoto ? 'Id de CoDi' : 'Clave de rastreo'}</span><span class="mono">${r.claveRastreo}</span></div>
     <div class="r"><span>Fecha</span><span>${fmtFecha(r.ts)}</span></div>
-    <div class="r"><span>Comisión</span><span class="cero">$0.00</span></div>
+    ${r.remoto ? `<div class="r"><span>Procesó</span><span>${r.modoRemoto === 'pey' ? 'pey.mx (cobro real)' : 'Servidor de prueba'}</span></div>` : '<div class="r"><span>Comisión</span><span class="cero">$0.00</span></div>'}
   </div>
   <details class="tec"><summary>Detalles técnicos</summary><ul>
     ${Object.entries(r.checks).map(([k, v]) => `<li class="${v ? 'si' : 'no'}">${ic(v ? 'check' : 'x', 16)}<span style="color:var(--ink)">${lbl[k]}</span></li>`).join('')}
@@ -916,7 +1000,7 @@ function vOk() {
 function vFalla() {
   const e = ui.pay.fallo;
   return `<div class="exito mal"><div class="big">${ic('x', 46)}</div><h2>${esc(e.titulo)}</h2><small style="max-width:300px">${esc(e.texto)}</small></div>
-  <div class="note">No se movió dinero. ${e.folio ? 'Folio ' + e.folio + '.' : ''}</div>
+  <div class="note">${e.nota || 'No se movió dinero.'} ${e.folio ? 'Folio ' + e.folio + '.' : ''}</div>
   <div class="row2">${e.reintentar ? '<button class="btn" data-act="reintentar">Reintentar</button>' : ''}<button class="btn primary" data-act="nuevo">Nuevo cobro</button></div>`;
 }
 
@@ -928,13 +1012,13 @@ function vMovs() {
   <div class="stats">
     <div class="tile"><small>Cobrado hoy</small><b>${money(total)}</b></div>
     <div class="tile"><small>Pagos</small><b>${hoyOk.length}</b></div>
-    <div class="tile"><small>Comisión</small><b class="cero">$0.00</b></div>
+    ${tileComision("Comisión")}
   </div>
   <div class="card"><small>Con una terminal que cobra 3% de comisión (supuesto ilustrativo), hoy habrías pagado</small><div class="monto sm" style="margin-top:2px">${money(ahorro)}</div></div>
   <h2>Movimientos de ${esc(db.comercio.nombre)}</h2>
   ${db.movs.length ? `<ul class="movs">${db.movs.map(m => `<li class="mov ${m.estado}"><span class="mv-ic">${ic(m.metodo === 'palma' ? 'palm' : 'finger', 20)}</span>
-    <div class="mv-t"><b>${esc(m.concepto)}</b><small>${esc(m.usuarioNombre)} · ${fmtHora(m.ts)}${m.ejemplo ? ' · ejemplo' : ''}</small>${m.estado !== 'ok' ? `<small class="err">${esc(m.motivo)}</small>` : ''}</div>
-    <div class="mv-m ${m.estado}">${m.estado === 'ok' ? money(m.monto) : 'Rechazado'}</div></li>`).join('')}</ul>` : '<p class="hint">Todavía no hay cobros.</p>'}
+    <div class="mv-t"><b>${esc(m.concepto)}</b><small>${esc(m.usuarioNombre)} · ${fmtHora(m.ts)}${m.ejemplo ? ' · ejemplo' : ''}</small>${m.estado !== 'ok' ? `<small class="${m.estado === 'fallido' ? 'err' : ''}">${esc(m.motivo)}</small>` : ''}</div>
+    <div class="mv-m ${m.estado === 'sin-confirmar' ? 'sinconf' : m.estado}">${m.estado === 'ok' ? money(m.monto) : m.estado === 'sin-confirmar' ? 'Sin confirmar' : 'Rechazado'}</div></li>`).join('')}</ul>` : '<p class="hint">Todavía no hay cobros.</p>'}
   <button class="btn ${ui.confirmReset ? 'danger' : ''} block" data-act="reset">${ui.confirmReset ? 'Confirmar: borrar todo y reiniciar' : 'Reiniciar demo'}</button>`;
 }
 
@@ -948,10 +1032,11 @@ function vInfo() {
       <li><b>3. Pago</b>Al tocar el sensor, el dispositivo firma un resumen del cobro: monto, concepto, folio y cuenta destino. Si alguien cambia el monto, la firma ya no sirve.</li>
       <li><b>4. Liquidación</b>Con la firma válida se envía la orden por CoDi y se liquida por SPEI, sin comisión por transacción.</li>
       <li><b>5. Límites</b>Hasta el límite que elijas basta tu huella o palma. Arriba se pide también tu PIN, y tres errores cancelan el cobro.</li>
-      <li><b>6. Tus datos</b>No se guarda ninguna imagen de tu huella ni de tu palma, solo llaves y medidas. Puedes borrar tu registro en cualquier momento.</li>
+      <li><b>6. Con servidor</b>Si conectas el servidor, el paso 4 cambia: la persona se identifica con su huella o palma, el servidor pide el cobro a CoDi por pey.mx y ella lo aprueba en la app de su banco. La biometría no sustituye esa aprobación.</li>
+      <li><b>7. Tus datos</b>No se guarda ninguna imagen de tu huella ni de tu palma, solo llaves y medidas. Puedes borrar tu registro en cualquier momento.</li>
     </ol>
     <div class="cols"><div class="card"><h3>Real en este prototipo</h3><ul><li>Biometría del dispositivo con WebAuthn, cuando el navegador lo permite</li><li>Palma por cámara o foto: detector de manos en tu navegador, sin enviar la imagen</li><li>Firma del monto y su verificación</li><li>PIN con PBKDF2, límites y vigencia</li><li>Anti repetición y contador</li></ul></div>
-    <div class="card"><h3>Simulado</h3><ul><li>CoDi, SPEI, bancos y saldos</li><li>Lectores de venas de palma</li><li>La huella, si eliges el sensor simulado</li></ul></div></div>
+    <div class="card"><h3>Simulado</h3><ul><li>CoDi, SPEI, bancos y saldos (salvo con el servidor conectado a pey.mx)</li><li>Lectores de venas de palma</li><li>La huella, si eliges el sensor simulado</li></ul></div></div>
   </div></div>`;
 }
 
@@ -1149,7 +1234,56 @@ async function autorizarPalma(u, d, origen) {
   } catch (e) { p.busy = false; p.error = errBio(e); render(); }
 }
 
+/* Con servidor: la biometría identifica a la persona y la aprobación del dinero ocurre en su banco (CoDi) */
+async function procesarRemoto() {
+  const p = ui.pay, res = p.pend, u = res.usuario, c = p.cobro, real = Remoto.real(), cel = '•••• ' + u.celular.slice(-4);
+  clearInterval(timer); p.busy = true; p.stage = 'procesando'; p.remoto = true; p.abortar = false; p.envio = null;
+  const base = { folio:c.folio, monto:c.monto, concepto:c.concepto, metodo:p.metodo, usuarioId:u.id, usuarioNombre:u.nombre, remoto:true };
+  const terminar = (estado, f, motivo) => { db.movs.unshift({ ...base, ts:Date.now(), estado, motivo, transactionId:p.envio && p.envio.transactionId }); persist(); fallar({ folio:c.folio, reintentar:false, ...f }); render(); };
+  if (real && u.ejemplo) {
+    log('SEGURIDAD', 'Cobro real bloqueado: la persona de ejemplo no tiene un celular real.');
+    return terminar('fallido', { titulo:'Persona de ejemplo', texto:`${u.nombre} es un perfil de ejemplo y su celular no es real. Registra tu propio perfil en Registro, con tu celular, para probar cobros reales.` }, 'Perfil de ejemplo sin celular real');
+  }
+  p.pasos = [
+    { t:(p.metodo === 'huella' ? 'Huella' : 'Palma') + ' reconocida', d:u.nombre, s:'ok' },
+    { t:'Firma válida sobre este cobro', d:`${money(c.monto)} · ${c.folio}`, s:'run' },
+    { t:'Solicitud enviada por CoDi', d:real ? 'Mediante pey.mx' : 'Servidor de prueba', s:'wait' },
+    { t:'Aprueba en la app de tu banco', d:`Notificación al celular ${cel}`, s:'wait' }
+  ]; render();
+  await sleep(350); p.pasos[1].s = 'ok'; p.pasos[2].s = 'run'; render();
+  let envio;
+  try { envio = await Remoto.crear(c, u); }
+  catch (e) {
+    log('CODI', `El servidor no pudo crear la solicitud: ${e.mensaje || e.codigo}`);
+    return terminar('fallido', { titulo:'No se pudo enviar la solicitud', texto:e.mensaje || 'Ocurrió un error al contactar al servidor.', reintentar:e.codigo === 'RED' }, e.mensaje || 'Error del servidor');
+  }
+  p.envio = envio; p.pasos[2].s = 'ok'; p.pasos[3].s = 'run';
+  log('CODI', `Solicitud CoDi enviada al celular ${cel} (${real ? 'pey.mx' : 'servidor de prueba'}). Id ${envio.transactionId}. Esperando que se apruebe en el banco.`);
+  render();
+  let r;
+  try { r = await Remoto.esperar(envio, p, ms => { const el = $('#espera'); if (el) el.textContent = mmss(ms); }); }
+  catch (e) {
+    log('CODI', `Se perdió el contacto con el servidor mientras se esperaba: ${e.mensaje || e.codigo}`);
+    return terminar('sin-confirmar', { titulo:'No pudimos confirmar el pago', texto:`${e.mensaje || 'Se perdió la conexión.'} La persona pudo haber aprobado el cobro: revisa la transacción ${envio.transactionId} antes de repetirlo.`, nota:'Puede que el dinero sí se haya movido.' }, 'No se pudo confirmar: revisa la transacción');
+  }
+  if (r.estado === 'ABANDONO') {
+    log('CODI', 'El comercio dejó de esperar. La solicitud sigue viva en el banco hasta que venza.');
+    return terminar('sin-confirmar', { titulo:'Dejaste de esperar', texto:'Si la persona aprueba la solicitud en su banco antes de que venza, el cobro se hará. Revisa el estado antes de volver a cobrar.', nota:'La solicitud sigue viva hasta que venza.' }, 'Se dejó de esperar la aprobación');
+  }
+  if (r.estado === 'VENCIDO') {
+    log('CODI', 'La solicitud venció sin que se aprobara.');
+    return terminar('fallido', { titulo:'La solicitud venció', texto:'La persona no la aprobó en su banco a tiempo. Crea un cobro nuevo para volver a intentar.' }, 'Venció sin aprobarse');
+  }
+  p.pasos[3].s = 'ok'; render(); await sleep(350);
+  const ts = Date.now();
+  db.movs.unshift({ ...base, ts, estado:'ok', claveRastreo:envio.codiId, transactionId:envio.transactionId, comision:null }); persist();
+  p.recibo = { monto:c.monto, concepto:c.concepto, pagador:u.nombre, comercio:db.comercio.nombre, metodo:p.metodo, real:res.real, fuente:p.fuente, folio:c.folio, claveRastreo:envio.codiId, ts, checks:res.checks, desafio:res.desafio, credId:res.credId, contador:res.contador, remoto:true, modoRemoto:Remoto.info && Remoto.info.modo };
+  log('CODI', `Pago aprobado en el banco. Id de CoDi ${envio.codiId}, transacción ${envio.transactionId}${r.fechaPago ? ', pagada ' + r.fechaPago : ''}.`);
+  p.stage = 'ok'; p.busy = false; navigator.vibrate && navigator.vibrate([40, 40, 80]); render();
+}
+
 async function procesar() {
+  if (Remoto.activo()) return procesarRemoto();
   const p = ui.pay, res = p.pend, u = res.usuario, c = p.cobro, t0 = performance.now(); clearInterval(timer); p.busy = true; p.stage = 'procesando';
   p.pasos = [
     { t:(p.metodo === 'huella' ? 'Huella' : 'Palma') + ' reconocida', d:u.nombre, s:'ok' },
@@ -1198,6 +1332,7 @@ function actualizarMonto() {
 }
 function comprobante() {
   const r = ui.pay.recibo;
+  if (r.remoto) return `COMPROBANTE TOCA Y PAGA (PROTOTIPO)\nMonto: ${money(r.monto)}\nPagó: ${r.pagador}\nCobró: ${r.comercio}\nConcepto: ${r.concepto}\nFolio del cobro: ${r.folio}\nId de CoDi: ${r.claveRastreo}\nProcesó: ${r.modoRemoto === 'pey' ? 'pey.mx (cobro real)' : 'servidor de prueba'}\nFecha: ${fmtFecha(r.ts)}`;
   return `COMPROBANTE TOCA Y PAGA (PROTOTIPO)\nMonto: ${money(r.monto)}\nComisión: $0.00\nPagó: ${r.pagador}\nCobró: ${r.comercio}\nConcepto: ${r.concepto}\nFolio CoDi: ${r.folio}\nClave de rastreo: ${r.claveRastreo}\nFecha: ${fmtFecha(r.ts)}`;
 }
 
@@ -1216,7 +1351,7 @@ function act(a, arg) {
     case 'probar': p.quien = arg; ui.tab = 'cobrar'; render(); break;
     case 'borrar': if (ui.confirmDel === arg) { const u = db.usuarios.find(x => x.id === arg); db.usuarios = db.usuarios.filter(x => x.id !== arg); persist(); ui.confirmDel = null; log('SEGURIDAD', `Se borraron la huella, la palma y los datos de ${u.nombre} (derechos ARCO).`); } else ui.confirmDel = arg; render(); break;
     case 'concepto': p.concepto = arg; { const i = $('#f-concepto'); if (i) i.value = arg; } break;
-    case 'key': { let v = p.monto; if (arg === 'del') v = Math.floor(v / 10); else v = v * (arg === '00' ? 100 : 10) + (arg === '00' ? 0 : Number(arg)); if (v <= MAX) p.monto = v; actualizarMonto(); break; }
+    case 'key': { let v = p.monto; if (arg === 'del') v = Math.floor(v / 10); else v = v * (arg === '00' ? 100 : 10) + (arg === '00' ? 0 : Number(arg)); if (v <= Remoto.tope()) p.monto = v; actualizarMonto(); break; }
     case 'cobrar-go': iniciarCobro(); break;
     case 'metodo': p.metodo = arg; p.error = ''; p.opciones = null; elegirQuien(); render(); break;
     case 'quien': p.quien = arg; render(); break;
@@ -1230,8 +1365,20 @@ function act(a, arg) {
     case 'pal-sim': if (ui.tab === 'registro') r.palmaSim = true; else { p.palmaSim = true; p.opciones = null; p.error = ''; elegirQuien(); } render(); break;
     case 'pal-real': if (ui.tab === 'registro') r.palmaSim = false; else { p.palmaSim = false; p.error = ''; } render(); break;
     case 'pal-elige': { const o = (p.opciones || []).find(x => x.id === arg), u = o && db.usuarios.find(x => x.id === arg); if (u) { log('SEGURIDAD', `${u.nombre} confirmó su identidad en pantalla.`); autorizarPalma(u, o.d, p.fuente); } break; }
+    case 'srv-panel': ui.srvAbierto = !ui.srvAbierto; render(); break;
+    case 'srv-conectar': conectarServidor(); break;
+    case 'srv-quitar': Remoto.url = ''; Remoto.token = ''; Remoto.info = null; Remoto.error = ''; Remoto.guardar(); log('SISTEMA', 'Servidor de cobros desconectado. Todo vuelve a ser simulado.'); render(); break;
+    case 'dejar': p.abortar = true; break;
     case 'reset': if (ui.confirmReset) { seedDB().then(d => { db = d; persist(); ui.confirmReset = false; ui.reg = nuevoReg(); resetPay(); logs.length = 0; log('SISTEMA', 'Demo reiniciada con datos de ejemplo.'); render(); }); } else { ui.confirmReset = true; render(); } break;
   }
+}
+async function conectarServidor() {
+  let u = Remoto.url.trim(); if (u && !/^https?:\/\//i.test(u)) u = (/^(localhost|127\.|\[::1\])/i.test(u) ? 'http://' : 'https://') + u;
+  Remoto.url = u; Remoto.token = Remoto.token.trim(); Remoto.guardar(); Remoto.buscando = true; Remoto.error = ''; render();
+  const i = await Remoto.detectar();
+  if (i) { log('SISTEMA', `Servidor de cobros conectado en modo ${i.modo === 'pey' ? 'REAL (pey.mx), tope ' + money(Math.round(i.montoMaximo * 100)) : 'de prueba'}.${i.requiereClave && !Remoto.token ? ' Ojo: pide clave de terminal.' : ''}`); ui.srvAbierto = false; }
+  else log('SISTEMA', 'No se pudo conectar con el servidor de cobros: ' + Remoto.error);
+  render();
 }
 function cambiarModo() {
   if (ui.modo === 'sim') {
@@ -1249,6 +1396,7 @@ function alEscribir(e) {
   const t = e.target, f = t.dataset.f;
   if (t.id === 'pal-file') { const arch = t.files && t.files[0]; t.value = ''; palmaFoto(arch, ui.tab === 'registro' ? regPalmaVec : palmaPago); return; }
   if (t.dataset.pay === 'concepto') { ui.pay.concepto = t.value; return; }
+  if (t.dataset.rem) { Remoto[t.dataset.rem] = t.value; return; }
   if (!f) return;
   const d = ui.reg.data;
   d[f] = t.type === 'checkbox' ? t.checked : t.value;
@@ -1272,6 +1420,13 @@ async function init() {
   app.addEventListener('input', alEscribir); app.addEventListener('change', alEscribir);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && ui.info) { ui.info = false; render(); } });
   render();
+  Remoto.cargar();
+  const sirveElServidor = (document.querySelector('meta[name="tocaypaga-servidor"]') || {}).content === '1';   // server.mjs lo enciende al servir esta página
+  if (sirveElServidor || Remoto.url) Remoto.detectar({ silencioso:true }).then(i => {
+    if (!i) return;
+    log('SISTEMA', `Servidor de cobros detectado en modo ${i.modo === 'pey' ? 'REAL (pey.mx)' : 'de prueba'}.`);
+    if (ui.tab === 'inicio' || (ui.tab === 'cobrar' && ui.pay.stage === 'monto')) render();
+  });
 }
 init();
 </script>
