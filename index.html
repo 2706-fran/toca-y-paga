@@ -248,6 +248,7 @@ details.tec .no{color:var(--err)}
 .conex .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .conex .top b{font-size:15px}
 .conex small{display:block}
+.mini{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px;font-size:14px}
 
 /* ---------- Panel técnico ---------- */
 .log{display:none;flex-direction:column;width:360px;height:100%;max-height:880px;background:var(--surface);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);overflow:hidden;min-width:0}
@@ -496,7 +497,7 @@ const Palma = {
   cargar() {
     if (this.lm) return Promise.resolve(this.lm);
     if (!this.cargando) this.cargando = (async () => {
-      const mod = await import(this.base + 'vision_bundle.mjs');
+      const mod = await import(this.base + 'vision_bundle.js');
       const fs = await mod.FilesetResolver.forVisionTasks(this.base + 'wasm');
       const crear = base => mod.HandLandmarker.createFromOptions(fs, { baseOptions:{ ...base, delegate:'CPU' }, runningMode:'IMAGE', numHands:1 });
       try { this.lm = await crear({ modelAssetPath:this.base + 'hand_landmarker.task' }); }
@@ -770,6 +771,11 @@ function vInicio() {
     <div class="tile"><small>Personas registradas</small><b>${db.usuarios.length}</b></div>
     <div class="tile"><small>Cobrado hoy</small><b>${money(total)}</b></div>
     ${tileComision("Comisión pagada")}
+  </div>
+  <div class="card conex">
+    <div class="top"><b>Pruébalo en 1 minuto</b></div>
+    <ol class="mini"><li>En <b>Cobrar</b>, escribe un monto y toca Cobrar.</li><li>Mantén presionado el sensor: paga María, que ya viene registrada.</li><li>En <b>Registro</b>, crea tu perfil y registra tu <b>palma con la cámara</b> (o sube una foto). Luego paga con ella.</li></ol>
+    <small>Si tu equipo tiene lector de huella, la huella es real (WebAuthn). El ícono de arriba a la derecha abre el Registro técnico con cada paso.</small>
   </div>
   ${vConexion()}
   <h2>Así funciona</h2>
@@ -1155,7 +1161,7 @@ function iniciarCobro() {
   p.cobro = CoDi.crearCobro({ monto:p.monto, concepto:(p.concepto || '').trim() || 'Compra' });
   p.metodo = elegibles('huella').length || ui.modo === 'real' ? 'huella' : 'palma'; p.palmaSim = !palmaVec().length; p.opciones = null; p.fuente = null;
   elegirQuien(); p.stage = 'esperando'; p.error = ''; p.pin = ''; p.pinTry = 0;
-  log('CODI', `Cobro ${p.cobro.folio} por ${money(p.monto)} (${p.cobro.concepto}). Comisión $0.00. Vence en 2 minutos.`);
+  log('CODI', `Cobro ${p.cobro.folio} por ${money(p.monto)} (${p.cobro.concepto}).${Remoto.real() ? '' : ' Comisión $0.00.'} Vence en 2 minutos.`);
   cuentaRegresiva(); render();
 }
 function elegirQuien() {

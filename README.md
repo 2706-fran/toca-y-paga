@@ -4,6 +4,14 @@ Prototipo de pago con **huella o palma de la mano** sobre **CoDi**. La persona s
 
 Todo está en español de México. La app es una sola página (`index.html`) y funciona sola, sin servidor. Si quieres cobros CoDi de verdad, se le suma un servidor pequeño (`server/server.mjs`) que habla con la API de [pey.mx](https://docs.pey.mx).
 
+## Para el jurado
+
+- **Demo en línea:** <https://2706-fran.github.io/toca-y-paga/>. Se abre en cualquier navegador, sin instalar nada. Con HTTPS funcionan la cámara (palma) y la huella real del celular.
+- **Video (2 min 8 s):** [`entrega/toca-y-paga-demo.mp4`](entrega/toca-y-paga-demo.mp4), con el guion en [`entrega/guion-video.md`](entrega/guion-video.md). Muestra el flujo completo: registro de huella y palma, cobro, reconocimiento de la palma por cámara, solicitud CoDi, aprobación del banco y recibo.
+- **Recorrido de 1 minuto:** en **Cobrar**, escribe un monto y toca Cobrar. Mantén presionado el sensor para pagar con María, que ya viene registrada. Luego, en **Registro**, crea tu perfil, registra tu palma con la cámara y paga con ella. El ícono de arriba a la derecha abre el **Registro técnico**, que muestra cada paso.
+- **Qué es real en la demo en línea:** la huella del dispositivo (WebAuthn), la firma del cobro y su verificación, el PIN, los límites y el detector de manos de la palma. **Simulados:** CoDi, SPEI, los bancos y los saldos. La demo en línea no tiene servidor: el cobro con Pey real necesita el servidor de este repositorio (ver más abajo).
+- **Límites honestos:** la palma por cámara es geometría de la mano, no un lector de venas, y no se ha medido con qué frecuencia confunde a dos personas. Más detalle en [Límites que debes conocer](#límites-que-debes-conocer).
+
 ## Tres formas de usarlo
 
 | Modo | Qué necesitas | Qué pasa con el dinero |
@@ -137,6 +145,11 @@ test/servidor.mjs   pruebas del servidor (npm install && npm test)
 ```
 
 Dentro de `index.html`: utilidades · almacenamiento · criptografía y biometría · motor de palma · **`CoDi`** (cobro simulado en el navegador) · **`Remoto`** (cobro por el servidor) · vistas · acciones · arranque.
+
+## Créditos
+
+- Detector de manos: [MediaPipe](https://ai.google.dev/edge/mediapipe) de Google (Apache-2.0), incluido en `vendor/mediapipe/` con su licencia.
+- Video: pantalla grabada de esta demo, voz sintética en español de México (modelo Piper `es_MX-claude-high`) y una imagen de mano de las muestras públicas de MediaPipe para simular la cámara.
 
 ## Del prototipo a producción
 
