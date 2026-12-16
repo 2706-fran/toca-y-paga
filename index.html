@@ -1,0 +1,1084 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toca y Paga</title>
+<meta name="claude:search" content="Prototipo interactivo en español de pagos sin comisión con huella dactilar o palma sobre CoDi. Permite registrar la biometría, capturar un cobro en un teclado de terminal, autorizarlo tocando un sensor y ver el comprobante con folio y clave de rastreo. Se ve como una app móvil en azul talavera con acento cempasúchil y un panel técnico lateral. Se parece a una terminal de cobro o a pagar con huella en el celular.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* Plan visual: app móvil tipo terminal de cobro. Azul talavera como color de acción, cempasúchil para el sensor,
+     verde y rojo solo para estados. Columna de teléfono de 420px y panel técnico a la derecha en pantallas anchas. */
+  --font-display:'Bricolage Grotesque','Segoe UI',system-ui,sans-serif;
+  --font-body:'Figtree','Segoe UI',system-ui,sans-serif;
+  --font-mono:ui-monospace,'SF Mono',Menlo,Consolas,monospace;
+  --bg:#EDF0F7; --surface:#FFFFFF; --surface-2:#F3F5FB; --ink:#0F1B33; --ink-2:#4A5776; --line:#D9E0EE;
+  --primary:#1D3FA0; --on-primary:#FFFFFF; --primary-soft:#E2E8FA;
+  --accent:#F2A516; --on-accent:#2F2000;
+  --ok:#157544; --ok-soft:#DCF3E5; --err:#B3261E; --err-soft:#FBE4E1;
+  --shadow:0 1px 2px rgba(15,27,51,.06),0 14px 34px rgba(15,27,51,.12);
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#080E1D; --surface:#111B33; --surface-2:#17233F; --ink:#E8EEFF; --ink-2:#A5B3D6; --line:#26365C;
+    --primary:#86A3FF; --on-primary:#0A1122; --primary-soft:#1B2A55;
+    --accent:#F7B73B; --on-accent:#2A1B00;
+    --ok:#52D18B; --ok-soft:#10301F; --err:#FF8F86; --err-soft:#3A1B1A;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 14px 34px rgba(0,0,0,.45);
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#080E1D; --surface:#111B33; --surface-2:#17233F; --ink:#E8EEFF; --ink-2:#A5B3D6; --line:#26365C;
+  --primary:#86A3FF; --on-primary:#0A1122; --primary-soft:#1B2A55;
+  --accent:#F7B73B; --on-accent:#2A1B00;
+  --ok:#52D18B; --ok-soft:#10301F; --err:#FF8F86; --err-soft:#3A1B1A;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 14px 34px rgba(0,0,0,.45);
+  color-scheme:dark;
+}
+
+*{box-sizing:border-box;margin:0}
+html,body,#app{height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 var(--font-body);-webkit-font-smoothing:antialiased;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+h1,h2,h3{font-family:var(--font-display);text-wrap:balance;line-height:1.1}
+h2{font-size:17px}
+small{font-size:13px;color:var(--ink-2)}
+b{font-weight:700}
+.ic{flex:none}
+
+/* ---------- Marco ---------- */
+.shell{height:100%;display:flex;justify-content:center;align-items:center;gap:24px;padding:20px}
+.phone{position:relative;width:100%;max-width:420px;height:100%;max-height:880px;background:var(--surface);border:1px solid var(--line);border-radius:28px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;min-width:0}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.logo{width:38px;height:38px;border-radius:12px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;flex:none}
+.brand b{font:700 18px/1 var(--font-display);display:block}
+.brand small{display:block;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-actions{display:flex;gap:6px}
+.icon-btn{width:40px;height:40px;border-radius:12px;border:1.5px solid var(--line);background:var(--surface);display:grid;place-items:center;color:var(--ink-2)}
+.icon-btn:hover{border-color:var(--primary);color:var(--primary)}
+.main{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:16px;min-height:0}
+.nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);background:var(--surface)}
+.nav button{border:0;background:none;padding:9px 2px 10px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;font-weight:600;color:var(--ink-2);position:relative}
+.nav button[aria-current="page"]{color:var(--primary)}
+.nav button[aria-current="page"]::before{content:"";position:absolute;top:-1px;left:22%;right:22%;height:3px;border-radius:0 0 3px 3px;background:var(--primary)}
+
+/* ---------- Componentes ---------- */
+.btn{min-height:48px;padding:0 18px;border-radius:14px;border:1.5px solid var(--line);background:var(--surface);font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-align:center}
+.btn:hover{border-color:var(--primary)}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--primary)}
+.btn.danger{color:var(--err);border-color:var(--err)}
+.btn.block{width:100%}
+.btn.lg{min-height:56px;font-size:18px;font-family:var(--font-display)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.row2{display:flex;gap:10px}
+.row2>*{flex:1}
+.card{background:var(--surface-2);border:1px solid var(--line);border-radius:16px;padding:14px}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.field label{font-size:14px;font-weight:600}
+.field input,.field select{min-height:48px;border:1.5px solid var(--line);border-radius:12px;padding:0 14px;background:var(--surface);width:100%}
+.field input:focus,.field select:focus{border-color:var(--primary);outline:none;box-shadow:0 0 0 3px var(--primary-soft)}
+.field .help{font-size:13px;color:var(--ink-2)}
+.check{display:flex;gap:10px;align-items:flex-start;font-size:14px}
+.check input{width:22px;height:22px;margin-top:1px;accent-color:var(--primary);flex:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1.5px solid var(--line);background:var(--surface);border-radius:999px;padding:5px 12px;font-size:14px;font-weight:600;color:var(--ink-2);min-height:34px}
+.chip:hover{border-color:var(--primary);color:var(--primary)}
+.chip.on{background:var(--primary-soft);border-color:var(--primary);color:var(--primary)}
+.badge{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700;background:var(--primary-soft);color:var(--primary)}
+.badge.ok{background:var(--ok-soft);color:var(--ok)}
+.badge.warn{background:var(--accent);color:var(--on-accent)}
+.err{color:var(--err);font-weight:600;font-size:14px}
+.hint{font-size:14px;color:var(--ink-2);text-align:center}
+.alert{border-radius:12px;padding:10px 12px;font-size:14px;font-weight:600;background:var(--err-soft);color:var(--err)}
+.note{border-radius:12px;padding:10px 12px;font-size:13px;background:var(--surface-2);border:1px dashed var(--line);color:var(--ink-2)}
+.stack{display:flex;flex-direction:column;gap:12px}
+.ctr{text-align:center}
+
+/* ---------- Inicio ---------- */
+.hero{display:grid;grid-template-columns:1fr 92px;gap:12px;align-items:center;padding:18px;border-radius:20px;background:var(--primary);color:var(--on-primary)}
+.hero h1{font-size:27px;margin-bottom:8px}
+.hero p{font-size:15px;opacity:.92}
+.hero-art{width:92px;height:92px;border-radius:50%;background:var(--accent);color:var(--on-accent);display:grid;place-items:center}
+.hero-art svg{width:62px;height:62px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tile{background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:10px 10px 11px;min-width:0}
+.tile small{display:block;font-size:12px;line-height:1.2}
+.tile b{display:block;font:700 19px/1.2 var(--font-display);margin-top:4px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.tile b.cero{color:var(--ok)}
+.pasos{list-style:none;padding:0;display:flex;flex-direction:column;gap:10px;counter-reset:p}
+.pasos li{display:grid;grid-template-columns:34px 1fr;gap:12px;align-items:start;counter-increment:p}
+.pasos li::before{content:counter(p);width:34px;height:34px;border-radius:50%;background:var(--primary-soft);color:var(--primary);font:700 16px/34px var(--font-display);text-align:center}
+.pasos b{display:block;font-size:15px}
+.pasos span{font-size:14px;color:var(--ink-2)}
+.seg-list{list-style:none;padding:0;display:flex;flex-direction:column;gap:8px}
+.seg-list li{display:flex;gap:10px;align-items:flex-start;font-size:14px}
+.seg-list .ic{color:var(--ok);margin-top:1px}
+.link{background:none;border:0;color:var(--primary);font-weight:700;padding:6px 0;text-align:left;text-decoration:underline;text-underline-offset:3px}
+
+/* ---------- Registro ---------- */
+.stepper{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.stepper div{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:700;color:var(--ink-2)}
+.stepper div::before{content:"";height:5px;border-radius:3px;background:var(--line)}
+.stepper .done::before{background:var(--primary)}
+.stepper .now{color:var(--primary)}
+.stepper .now::before{background:var(--accent)}
+.persona{display:grid;grid-template-columns:44px 1fr auto;gap:12px;align-items:center;padding:12px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.avatar{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:#fff;font:700 16px var(--font-display)}
+.persona b{display:block;font-size:15px}
+.persona .tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.persona .del{font-size:13px;padding:0 10px;min-height:36px}
+.tarjeta{border-radius:20px;padding:18px;background:var(--primary);color:var(--on-primary);display:flex;flex-direction:column;gap:14px}
+.tarjeta .t-n{font:700 22px/1.1 var(--font-display)}
+.tarjeta .t-r{display:flex;justify-content:space-between;align-items:flex-end;font-size:14px}
+.tarjeta .badge{background:rgba(255,255,255,.18);color:inherit}
+
+/* ---------- Sensor ---------- */
+.sensor{position:relative;width:228px;height:228px;margin:4px auto}
+.sensor .ring{position:absolute;inset:0;transform:rotate(-90deg)}
+.sensor .ring circle{fill:none;stroke-width:7;stroke-linecap:round}
+.sensor .ring .bg{stroke:var(--line)}
+.sensor .ring .fg{stroke:var(--primary);stroke-dasharray:628.3;stroke-dashoffset:628.3}
+.sensor::before{content:"";position:absolute;inset:-2px;border-radius:50%;border:3px solid var(--accent);opacity:0}
+.sensor[data-state="idle"]::before{animation:pulso 2.2s ease-out infinite}
+.pad{position:absolute;inset:18px;border-radius:50%;border:2px solid var(--line);background:var(--surface-2);color:var(--primary);display:grid;place-items:center;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.pad svg{width:104px;height:104px;transition:transform .2s}
+.pad:hover{border-color:var(--primary)}
+.sensor[data-state="hold"] .pad{border-color:var(--primary);background:var(--primary-soft)}
+.sensor[data-state="hold"] .pad svg{transform:scale(.94)}
+.sensor[data-state="hold"] .pad::after{content:"";position:absolute;left:0;right:0;height:3px;background:var(--accent);box-shadow:0 0 14px 3px var(--accent);animation:barrido 1.1s ease-in-out infinite alternate}
+.sensor[data-state="ok"] .pad{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}
+.sensor[data-state="ok"] .ring .fg{stroke:var(--ok);stroke-dashoffset:0}
+.sensor[data-state="err"] .pad{background:var(--err-soft);border-color:var(--err);color:var(--err)}
+.instr{font-size:15px;text-align:center;min-height:44px}
+.instr b{font-family:var(--font-display);font-size:17px;display:block}
+.caps{display:flex;gap:8px;justify-content:center}
+.caps i{width:12px;height:12px;border-radius:50%;background:var(--line)}
+.caps i.on{background:var(--accent)}
+@keyframes pulso{0%{transform:scale(.9);opacity:.8}100%{transform:scale(1.12);opacity:0}}
+@keyframes barrido{from{top:8%}to{top:88%}}
+
+/* ---------- Cobrar ---------- */
+.comercio{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.comercio b{display:block}
+.comercio .com-r{text-align:right}
+.cero{color:var(--ok)}
+.monto-wrap{text-align:center;display:flex;flex-direction:column;gap:2px}
+.monto{font:700 clamp(40px,12vw,56px)/1.05 var(--font-display);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.monto.sm{font-size:34px}
+.keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.key{height:54px;border-radius:14px;border:1.5px solid var(--line);background:var(--surface);font:600 22px var(--font-display);display:grid;place-items:center}
+.key:active{background:var(--primary-soft)}
+.key:hover{border-color:var(--primary)}
+.cobro-head{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.cobro-meta{text-align:right;display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--ink-2)}
+.folio{font-family:var(--font-mono);font-weight:700;color:var(--ink)}
+.seg2{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:14px;background:var(--surface-2);border:1px solid var(--line)}
+.seg2 button{min-height:42px;border-radius:10px;border:0;background:transparent;font-weight:700;color:var(--ink-2);display:flex;align-items:center;justify-content:center;gap:8px}
+.seg2 button[aria-pressed="true"]{background:var(--surface);color:var(--primary);box-shadow:0 1px 3px rgba(15,27,51,.18)}
+.seg2 button:disabled{opacity:.45}
+.quien{display:flex;flex-direction:column;gap:6px;align-items:center}
+.pin-dots{display:flex;gap:14px;justify-content:center;padding:6px 0}
+.pin-dots i{width:18px;height:18px;border-radius:50%;border:2px solid var(--primary);background:transparent}
+.pin-dots i.on{background:var(--primary)}
+.proc{list-style:none;padding:0;display:flex;flex-direction:column;gap:12px}
+.proc li{display:grid;grid-template-columns:30px 1fr;gap:12px;align-items:center;opacity:.5}
+.proc li.ok,.proc li.run{opacity:1}
+.proc .dot{width:30px;height:30px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;color:var(--on-primary)}
+.proc .ok .dot{background:var(--ok);border-color:var(--ok)}
+.proc .run .dot{border-color:var(--primary);border-top-color:transparent;animation:gira .7s linear infinite}
+.proc b{display:block;font-size:15px}
+.proc small{display:block}
+@keyframes gira{to{transform:rotate(360deg)}}
+.exito{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;padding:6px 0 2px}
+.exito .big{width:84px;height:84px;border-radius:50%;background:var(--ok);color:#fff;display:grid;place-items:center;animation:pop .4s cubic-bezier(.2,1.4,.4,1)}
+.exito.mal .big{background:var(--err)}
+.exito h2{font-size:22px;margin-top:6px}
+.exito .monto{margin-top:2px}
+@keyframes pop{from{transform:scale(.4);opacity:0}to{transform:scale(1);opacity:1}}
+.recibo{background:var(--surface-2);border:1px solid var(--line);border-radius:16px;padding:4px 14px}
+.recibo .r{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-bottom:1px dashed var(--line);font-size:14px}
+.recibo .r:last-child{border:0}
+.recibo .r span:first-child{color:var(--ink-2);flex:none}
+.recibo .r span:last-child{text-align:right;font-weight:600;overflow-wrap:anywhere}
+.recibo .r span.mono{font-family:var(--font-mono);font-size:13px}
+details.tec{border:1px solid var(--line);border-radius:14px;padding:10px 14px;background:var(--surface)}
+details.tec summary{font-weight:700;font-size:14px;cursor:pointer}
+details.tec ul{list-style:none;padding:0;margin-top:10px;display:flex;flex-direction:column;gap:6px;font-size:13px}
+details.tec li{display:flex;gap:8px;align-items:flex-start}
+details.tec .ic{margin-top:1px}
+details.tec .si{color:var(--ok)}
+details.tec .no{color:var(--err)}
+
+/* ---------- Movimientos ---------- */
+.movs{list-style:none;padding:0;display:flex;flex-direction:column;gap:8px}
+.mov{display:grid;grid-template-columns:40px 1fr auto;gap:12px;align-items:center;padding:11px 12px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.mv-ic{width:40px;height:40px;border-radius:12px;background:var(--primary-soft);color:var(--primary);display:grid;place-items:center}
+.mov.fallido .mv-ic{background:var(--err-soft);color:var(--err)}
+.mv-t b{display:block;font-size:15px}
+.mv-t small{display:block}
+.mv-m{font:700 16px var(--font-display);font-variant-numeric:tabular-nums}
+.mv-m.fallido{color:var(--err);font-size:13px}
+
+/* ---------- Panel técnico ---------- */
+.log{display:none;flex-direction:column;width:360px;height:100%;max-height:880px;background:var(--surface);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);overflow:hidden;min-width:0}
+.log header{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
+.log header b{font:700 16px var(--font-display)}
+.log ol{list-style:none;padding:10px 12px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:8px;font:12.5px/1.45 var(--font-mono)}
+.log li{display:grid;grid-template-columns:auto 1fr;gap:3px 8px}
+.log time{color:var(--ink-2)}
+.log .tag{font-weight:700;color:var(--primary)}
+.log .tag.cripto{color:var(--ok)}
+.log .tag.codi{color:#B36B00}
+.log .tag.seg{color:var(--err)}
+.log li p{grid-column:1/-1;font-family:var(--font-body);font-size:13px;color:var(--ink)}
+.log footer{padding:10px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-2)}
+@media (min-width:900px){.log{display:flex}.log-btn{display:none}.log-close{display:none}}
+@media (max-width:899px){
+  .log.open{display:flex;position:fixed;left:0;right:0;bottom:0;width:auto;height:min(72%,560px);z-index:30;border-radius:22px 22px 0 0}
+}
+@media (max-width:520px){
+  .shell{padding:0}
+  .phone{max-width:none;max-height:none;border-radius:0;border:0;box-shadow:none}
+}
+@media (max-height:640px){.sensor{width:196px;height:196px}.pad svg{width:84px;height:84px}}
+
+/* ---------- Ventana "Cómo funciona" ---------- */
+.modal{position:fixed;inset:0;background:rgba(8,14,29,.6);z-index:50;display:flex;align-items:flex-end;justify-content:center}
+.backdrop{position:absolute;inset:0}
+.sheet{position:relative;background:var(--surface);width:100%;max-width:520px;max-height:90%;overflow-y:auto;border-radius:24px 24px 0 0;padding:20px 18px 24px;display:flex;flex-direction:column;gap:14px}
+@media (min-width:600px){.modal{align-items:center}.sheet{border-radius:24px}}
+.sheet h2{font-size:22px}
+.sheet ol{padding-left:0;list-style:none;display:flex;flex-direction:column;gap:12px}
+.sheet ol li{font-size:14.5px}
+.sheet ol b{display:block;font-size:15px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cols .card ul{padding-left:18px;font-size:13.5px;display:flex;flex-direction:column;gap:4px}
+.cols h3{font-size:14px;margin-bottom:6px}
+@media (max-width:420px){.cols{grid-template-columns:1fr}}
+.toast{position:absolute;left:16px;right:16px;bottom:78px;background:var(--ink);color:var(--surface);padding:11px 14px;border-radius:12px;font-size:14px;font-weight:600;z-index:10;box-shadow:var(--shadow)}
+
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+'use strict';
+/* =====================================================================
+   TOCA Y PAGA — prototipo de pago con huella o palma sobre CoDi
+   Secciones: 1 utilidades · 2 almacenamiento · 3 criptografía y biometría
+              4 CoDi simulado · 5 vistas · 6 acciones · 7 arranque
+   ===================================================================== */
+
+/* ---------- 1. Utilidades ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const MXN = new Intl.NumberFormat('es-MX', { style:'currency', currency:'MXN' });
+const money = cents => MXN.format(cents / 100);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const enc = new TextEncoder(), dec = new TextDecoder();
+const rand = n => crypto.getRandomValues(new Uint8Array(n));
+const b64u = buf => { let s = ''; for (const x of new Uint8Array(buf)) s += String.fromCharCode(x); return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); };
+const unb64u = str => { str = str.replace(/-/g,'+').replace(/_/g,'/'); while (str.length % 4) str += '='; const s = atob(str), b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; };
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+const sha256 = async d => new Uint8Array(await crypto.subtle.digest('SHA-256', typeof d === 'string' ? enc.encode(d) : d));
+const concat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of a) { o.set(x, p); p += x.length; } return o; };
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const uid = () => hex(rand(5));
+const digits = s => String(s || '').replace(/\D/g, '');
+const fmtHora = ts => new Date(ts).toLocaleTimeString('es-MX', { hour:'2-digit', minute:'2-digit' });
+const fmtFecha = ts => new Date(ts).toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
+const fmtCel = c => c.replace(/(\d{2})(\d{4})(\d{4})/, '$1 $2 $3');
+const inicial = n => n.trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+const tono = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 48% 38%)`; };
+const MAX = 1000000;          // $10,000.00 por cobro en esta demo
+const VIGENCIA = 120000;      // un cobro vence a los 2 minutos
+
+const BANCOS = [
+  ['012','BBVA México'], ['002','Banamex'], ['014','Santander'], ['072','Banorte'],
+  ['021','HSBC'], ['044','Scotiabank'], ['127','Banco Azteca'], ['137','BanCoppel']
+];
+const nombreBanco = c => (BANCOS.find(b => b[0] === c) || [c, 'Banco ' + c])[1];
+
+/* CLABE: 18 dígitos, el último es verificador (pesos 3-7-1) */
+const clabeDV = d17 => { const w = [3,7,1]; let s = 0; for (let i = 0; i < 17; i++) s += (Number(d17[i]) * w[i % 3]) % 10; return (10 - (s % 10)) % 10; };
+const genClabe = banco => { let n = ''; for (let i = 0; i < 11; i++) n += Math.floor(Math.random() * 10); const base = banco + '180' + n; return base + clabeDV(base); };
+const clabeValida = c => /^\d{18}$/.test(c) && clabeDV(c.slice(0, 17)) === Number(c[17]);
+
+/* Íconos de trazo (24×24) */
+const IC = {
+  home:'<path d="M3 11l9-8 9 8M5 10v10h14V10M10 20v-6h4v6"/>',
+  finger:'<path d="M4 9a9 9 0 0 1 16 0"/><path d="M6.5 19c-.3-1.2-.5-2.6-.5-4a6 6 0 0 1 12 0c0 1.5.2 2.6.6 3.8"/><path d="M9.5 19.5c-.3-1-.5-2.4-.5-4.5a3 3 0 0 1 6 0c0 1.2.2 2.2.5 3.2"/><path d="M12 15c0 2 .2 3.4.6 4.5"/>',
+  palm:'<path d="M8 13V6.5M12 12V4.5M16 12.5V6.5M19.5 14V10"/><path d="M4 14.5l2.5 4.5c1.2 1.8 3 2.5 5.5 2.5 4 0 7.5-3 7.5-7.5"/><path d="M4 14.5c-.3-1 .7-1.8 1.6-1.2L8 15"/>',
+  cash:'<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M6 12h.01M18 12h.01"/>',
+  list:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
+  check:'<path d="M5 12.5l5 5 9-10.5"/>',
+  x:'<path d="M6 6l12 12M18 6L6 18"/>',
+  shield:'<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  bolt:'<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  term:'<path d="M4 17l6-6-6-6M12 19h8"/>',
+  back:'<path d="M15 6l-6 6 6 6"/>',
+  del:'<path d="M20 5H9l-6 7 6 7h11a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1zM15 9l-4 6M11 9l4 6"/>',
+  lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  alert:'<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>'
+};
+const ic = (n, s = 22) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]}</svg>`;
+
+/* Huella: crestas concéntricas */
+function huellaSVG() {
+  const cx = 50, cy = 46;
+  const crestas = [[5,6,10,''],[11,12,14,''],[17,16,22,'44 5 30 5'],[23,22,26,''],[29,26,30,'60 5 28'],[35,24,34,''],[41,16,30,'70 6 26']];
+  const d = crestas.map(([r, a, b, dash]) =>
+    `<path d="M${cx - r} ${cy + a}V${cy}A${r} ${r} 0 0 1 ${cx + r} ${cy}V${cy + b}"${dash ? ` stroke-dasharray="${dash}"` : ''}/>`).join('');
+  return `<svg viewBox="0 0 100 92" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true">${d}</svg>`;
+}
+/* Palma: silueta de mano */
+function palmaSVG() {
+  return `<svg viewBox="0 0 100 100" fill="currentColor" aria-hidden="true">
+    <rect x="36" y="17" width="9.5" height="42" rx="4.75"/><rect x="47" y="8" width="9.5" height="50" rx="4.75"/>
+    <rect x="58" y="14" width="9.5" height="44" rx="4.75"/><rect x="69" y="27" width="9.5" height="34" rx="4.75"/>
+    <rect x="19" y="47" width="9.5" height="31" rx="4.75" transform="rotate(-38 24 62)"/>
+    <path d="M33 48h46v20c0 14-10 24-23 24S33 82 33 68z"/>
+    <path d="M44 70c4 4 12 4 18 0" style="stroke:var(--surface-2)" stroke-width="2.4" fill="none" stroke-linecap="round" opacity=".7"/></svg>`;
+}
+const icono = m => m === 'palma' ? palmaSVG() : huellaSVG();
+
+/* ---------- 2. Almacenamiento ---------- */
+/* localStorage puede no existir en un marco aislado: se cae a memoria */
+const Store = {
+  key:'tocaypaga.v1', mem:null,
+  load() { try { const r = localStorage.getItem(this.key); if (r) return JSON.parse(r); } catch (e) {} return this.mem ? JSON.parse(this.mem) : null; },
+  save(d) { const s = JSON.stringify(d); this.mem = s; try { localStorage.setItem(this.key, s); } catch (e) {} }
+};
+let db, ui, timer = null;
+const logs = [];
+const persist = () => Store.save(db);
+
+/* ---------- 3. Criptografía y biometría ---------- */
+/* PIN de respaldo: PBKDF2 con sal propia */
+async function hashPin(pin, saltB64) {
+  const salt = saltB64 ? unb64u(saltB64) : rand(16);
+  const k = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name:'PBKDF2', salt, iterations:120000, hash:'SHA-256' }, k, 256);
+  return { salt:b64u(salt), hash:b64u(bits) };
+}
+async function pinCorrecto(u, pin) { const h = await hashPin(pin, u.pin.salt); return h.hash === u.pin.hash; }
+
+/* ECDSA llega de WebAuthn en DER; WebCrypto espera r||s */
+function derToRaw(der) {
+  let o = 2; if (der[1] & 0x80) o += der[1] & 0x7f;
+  const leer = () => { if (der[o] !== 0x02) throw new Error('Firma con formato inválido'); const l = der[o + 1]; let v = der.slice(o + 2, o + 2 + l); o += 2 + l; while (v.length > 32 && v[0] === 0) v = v.slice(1); const out = new Uint8Array(32); out.set(v, 32 - v.length); return out; };
+  const r = leer(), s = leer(); return concat(r, s);
+}
+async function importarLlave(pubB64, alg) {
+  const spki = unb64u(pubB64);
+  if (alg === -7) return crypto.subtle.importKey('spki', spki, { name:'ECDSA', namedCurve:'P-256' }, false, ['verify']);
+  if (alg === -257) return crypto.subtle.importKey('spki', spki, { name:'RSASSA-PKCS1-v1_5', hash:'SHA-256' }, false, ['verify']);
+  throw new Error('Algoritmo de firma no soportado');
+}
+async function verificarFirma(key, alg, firma, datos) {
+  if (alg === -7) return crypto.subtle.verify({ name:'ECDSA', hash:'SHA-256' }, key, derToRaw(firma), datos);
+  return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, firma, datos);
+}
+
+/* --- Biometría real: WebAuthn / FIDO2 con lector del dispositivo (huella, Face ID, Windows Hello) --- */
+async function realDisponible() {
+  try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); }
+  catch (e) { return false; }
+}
+async function registrarReal(nombre, celular) {
+  const challenge = rand(32);
+  const cred = await navigator.credentials.create({ publicKey:{
+    rp:{ name:'Toca y Paga (prototipo)' },
+    user:{ id:rand(16), name:celular, displayName:nombre },
+    challenge,
+    pubKeyCredParams:[{ type:'public-key', alg:-7 }, { type:'public-key', alg:-257 }],
+    authenticatorSelection:{ authenticatorAttachment:'platform', userVerification:'required', residentKey:'preferred' },
+    attestation:'none', timeout:60000
+  }});
+  const r = cred.response;
+  const cd = JSON.parse(dec.decode(r.clientDataJSON));
+  if (cd.type !== 'webauthn.create' || cd.challenge !== b64u(challenge) || cd.origin !== location.origin)
+    throw new Error('La respuesta del dispositivo no coincide con la solicitud.');
+  const ad = r.getAuthenticatorData ? new Uint8Array(r.getAuthenticatorData()) : null;
+  if (ad && !(ad[32] & 0x04)) throw new Error('El dispositivo no verificó tu huella.');
+  const pub = r.getPublicKey && r.getPublicKey();
+  if (!pub) throw new Error('Este navegador no entrega la llave pública. Prueba con Chrome, Edge o Safari actualizados.');
+  return { credId:b64u(cred.rawId), pub:b64u(pub), alg:r.getPublicKeyAlgorithm(), signCount:0, real:true, fecha:Date.now() };
+}
+async function autorizarReal(challenge, usuarios) {
+  const allow = usuarios.map(u => ({ type:'public-key', id:unb64u(u.huella.credId), transports:['internal', 'hybrid'] }));
+  const a = await navigator.credentials.get({ publicKey:{ challenge, allowCredentials:allow, userVerification:'required', timeout:60000 } });
+  const credId = b64u(a.rawId);
+  const usuario = usuarios.find(u => u.huella.credId === credId);
+  if (!usuario) throw new Error('El dispositivo respondió con una credencial que no conocemos.');
+  const cdBytes = new Uint8Array(a.response.clientDataJSON), cd = JSON.parse(dec.decode(cdBytes));
+  const ad = new Uint8Array(a.response.authenticatorData), firma = new Uint8Array(a.response.signature);
+  const h = usuario.huella, contador = new DataView(ad.buffer, ad.byteOffset + 33, 4).getUint32(0);
+  const checks = {
+    desafio: cd.type === 'webauthn.get' && cd.challenge === b64u(challenge),
+    origen: cd.origin === location.origin && same(ad.slice(0, 32), await sha256(location.hostname)),
+    biometria: !!(ad[32] & 0x01) && !!(ad[32] & 0x04),
+    contador: (contador === 0 && h.signCount === 0) || contador > h.signCount,
+    firma: await verificarFirma(await importarLlave(h.pub, h.alg), h.alg, firma, concat(ad, await sha256(cdBytes)))
+  };
+  return { usuario, checks, ok:Object.values(checks).every(Boolean), contador, credId, real:true };
+}
+
+/* --- Sensor simulado: mismo flujo de firma, con llave de software (solo demo) --- */
+async function crearLlaveSim() {
+  const kp = await crypto.subtle.generateKey({ name:'ECDSA', namedCurve:'P-256' }, true, ['sign', 'verify']);
+  return {
+    credId:b64u(rand(16)), pub:b64u(await crypto.subtle.exportKey('spki', kp.publicKey)), alg:-7, signCount:0, real:false, fecha:Date.now(),
+    priv:await crypto.subtle.exportKey('jwk', kp.privateKey)   // en producción esta llave vive en el chip seguro y nunca se exporta
+  };
+}
+async function autorizarSim(usuario, metodo, challenge) {
+  const m = usuario[metodo];
+  const priv = await crypto.subtle.importKey('jwk', m.priv, { name:'ECDSA', namedCurve:'P-256' }, false, ['sign']);
+  const contador = (m.signCount || 0) + 1;
+  const datos = concat(challenge, new Uint8Array(new Uint32Array([contador]).buffer));
+  const firma = new Uint8Array(await crypto.subtle.sign({ name:'ECDSA', hash:'SHA-256' }, priv, datos));
+  const pub = await importarLlave(m.pub, -7);
+  const checks = { desafio:true, origen:true, biometria:true, contador:contador > (m.signCount || 0),
+                   firma:await crypto.subtle.verify({ name:'ECDSA', hash:'SHA-256' }, pub, firma, datos) };
+  return { usuario, checks, ok:Object.values(checks).every(Boolean), contador, credId:m.credId, real:false };
+}
+
+/* ---------- 4. CoDi y SPEI simulados ---------- */
+/* Frontera de integración: en producción estas dos funciones llaman a la institución participante de CoDi. */
+const CoDi = {
+  crearCobro({ monto, concepto }) {
+    const ts = Date.now();
+    return { folio:'CD-' + Math.floor(100000 + Math.random() * 900000), monto, concepto, ts, exp:ts + VIGENCIA,
+             nonce:b64u(rand(12)), comercio:{ nombre:db.comercio.nombre, clabe:db.comercio.clabe }, comision:0, usado:false };
+  },
+  /* El desafío que firma la biometría es el resumen del cobro: cambiar el monto invalida la firma */
+  async desafio(c) { return sha256(JSON.stringify({ v:1, folio:c.folio, monto:c.monto, concepto:c.concepto, destino:c.comercio.clabe, nonce:c.nonce, exp:c.exp })); },
+  async liquidar(c, u) {
+    await sleep(420 + Math.random() * 300);
+    if (c.usado) throw { codigo:'REPETIDO', mensaje:'Este cobro ya se había pagado.' };
+    if (Date.now() > c.exp) throw { codigo:'VENCIDO', mensaje:'El cobro venció antes de liquidarse.' };
+    if (u.saldo < c.monto) throw { codigo:'SALDO', mensaje:`Saldo insuficiente. Tienes ${money(u.saldo)} y el cobro es de ${money(c.monto)}.` };
+    c.usado = true; u.saldo -= c.monto; db.comercio.saldo += c.monto;
+    return { claveRastreo:'TYP' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + hex(rand(6)).toUpperCase() };
+  }
+};
+
+/* ---------- Datos iniciales ---------- */
+async function seedDB() {
+  const maria = {
+    id:uid(), nombre:'María Hernández', celular:'5512345678', bancoCodigo:'012', clabe:genClabe('012'), saldo:0, limite:50000,
+    pin:await hashPin('1234'), huella:await crearLlaveSim(), palma:await crearLlaveSim(), creado:Date.now() - 864e5, ejemplo:true
+  };
+  const t = Date.now(), ej = [
+    ['CD-482915', 4500, 'Café y pan', 'huella', 5.2], ['CD-337104', 8800, 'Tortillas y huevo', 'palma', 3.1], ['CD-190263', 12000, 'Comida corrida', 'huella', 1.4]
+  ];
+  const movs = ej.map(([folio, monto, concepto, metodo, h]) => ({
+    folio, monto, concepto, metodo, ts:t - h * 36e5, estado:'ok', usuarioId:maria.id, usuarioNombre:maria.nombre,
+    claveRastreo:'TYP' + hex(rand(7)).toUpperCase(), comision:0, ejemplo:true
+  }));
+  const total = movs.reduce((s, m) => s + m.monto, 0);
+  maria.saldo = 250000 - total;
+  return { v:1, comercio:{ nombre:'Fonda Doña Lupe', clabe:genClabe('072'), saldo:total }, usuarios:[maria], movs };
+}
+
+/* ---------- Estado de interfaz ---------- */
+const nuevoReg = () => ({ step:1, data:{ nombre:'', celular:'', bancoCodigo:'012', clabe:genClabe('012'), consent:false, pin:'', pin2:'', limite:'50000' },
+                          clabeAuto:true, caps:0, huella:null, palma:null, error:'', busy:false, userId:null });
+const nuevoPay = () => ({ stage:'monto', monto:0, concepto:'', cobro:null, metodo:'huella', quien:null, error:'', busy:false, pasos:[], recibo:null, pin:'', pinTry:0, pend:null });
+
+function log(tag, msg) {
+  logs.unshift({ ts:Date.now(), tag, msg });
+  if (logs.length > 150) logs.pop();
+  const el = $('#logList'); if (el) el.innerHTML = logHTML();
+}
+const TAGCLS = { CRIPTO:'cripto', CODI:'codi', SPEI:'codi', SEGURIDAD:'seg' };
+const logHTML = () => logs.map(l => `<li><time>${new Date(l.ts).toLocaleTimeString('es-MX', { hour12:false })}</time><span class="tag ${TAGCLS[l.tag] || ''}">${l.tag}</span><p>${esc(l.msg)}</p></li>`).join('');
+
+function toast(msg) {
+  const ph = $('.phone'); if (!ph) return;
+  const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = msg;
+  ph.appendChild(t); setTimeout(() => t.remove(), 3200);
+}
+
+/* ---------- 5. Vistas ---------- */
+const TABS = [['inicio','Inicio','home'], ['registro','Registro','finger'], ['cobrar','Cobrar','cash'], ['movs','Movimientos','list']];
+
+function vShell() {
+  const body = { inicio:vInicio, registro:vRegistro, cobrar:vCobrar, movs:vMovs }[ui.tab]();
+  return `<div class="shell">
+    <div class="phone">
+      <header class="top">
+        <div class="brand"><span class="logo"><svg width="24" height="22" viewBox="0 0 100 92" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round">${huellaSVG().replace(/^<svg[^>]*>|<\/svg>$/g, '')}</svg></span>
+          <div><b>Toca y Paga</b><small>Pagos con huella o palma · CoDi</small></div></div>
+        <div class="top-actions">
+          <button class="icon-btn log-btn" data-act="log" aria-label="Ver registro técnico">${ic('term', 20)}</button>
+          <button class="icon-btn" data-act="info" data-arg="1" aria-label="Cómo funciona por dentro">${ic('info', 20)}</button>
+        </div>
+      </header>
+      <main class="main" id="main">${body}</main>
+      <nav class="nav" aria-label="Secciones">${TABS.map(([k, t, i]) => `<button data-act="tab" data-arg="${k}" ${ui.tab === k ? 'aria-current="page"' : ''}>${ic(i, 24)}${t}</button>`).join('')}</nav>
+    </div>
+    <aside class="log ${ui.logOpen ? 'open' : ''}" aria-label="Registro técnico">
+      <header><b>Registro técnico</b><button class="icon-btn log-close" data-act="log" aria-label="Cerrar registro">${ic('x', 20)}</button></header>
+      <ol id="logList" aria-live="off">${logHTML()}</ol>
+      <footer>Lo que ve el sistema en cada paso: biometría, firma, CoDi y SPEI. Los tiempos son simulados.</footer>
+    </aside>
+    ${ui.info ? vInfo() : ''}
+  </div>`;
+}
+
+function vInicio() {
+  const hoy = db.movs.filter(m => m.estado === 'ok' && new Date(m.ts).toDateString() === new Date().toDateString());
+  const total = hoy.reduce((s, m) => s + m.monto, 0);
+  return `
+  <section class="hero">
+    <div><h1>Paga con tu huella o tu palma</h1><p>Sin tarjeta, sin celular y sin comisión. El cobro viaja por CoDi y llega al instante a la cuenta del comercio.</p></div>
+    <div class="hero-art">${huellaSVG()}</div>
+  </section>
+  <div class="row2">
+    <button class="btn primary" data-act="tab" data-arg="registro">Registrar mi huella</button>
+    <button class="btn" data-act="tab" data-arg="cobrar">Probar un cobro</button>
+  </div>
+  <div class="stats">
+    <div class="tile"><small>Personas registradas</small><b>${db.usuarios.length}</b></div>
+    <div class="tile"><small>Cobrado hoy</small><b>${money(total)}</b></div>
+    <div class="tile"><small>Comisión pagada</small><b class="cero">$0.00</b></div>
+  </div>
+  <h2>Así funciona</h2>
+  <ol class="pasos">
+    <li><div><b>Te registras una vez</b><span>Dos minutos con tu huella o tu palma y tu CLABE. Sin tarjetas.</span></div></li>
+    <li><div><b>El comercio captura el monto</b><span>Se crea un cobro CoDi con folio y vigencia de 2 minutos.</span></div></li>
+    <li><div><b>Tocas el sensor y listo</b><span>Tu biometría firma ese monto exacto y el dinero se liquida por SPEI.</span></div></li>
+  </ol>
+  <h2>Cuidamos tu dinero y tus datos</h2>
+  <ul class="seg-list">
+    <li>${ic('shield', 20)}<span>Tu huella no sale de tu dispositivo. Solo guardamos una llave pública.</span></li>
+    <li>${ic('lock', 20)}<span>La firma incluye el monto, el folio y la cuenta destino. Nadie puede cambiarlos.</span></li>
+    <li>${ic('bolt', 20)}<span>Arriba de tu límite también se pide un PIN. Puedes borrar tu registro cuando quieras.</span></li>
+  </ul>
+  <button class="link" data-act="info" data-arg="1">Ver cómo funciona por dentro</button>
+  <p class="note">Prototipo de hackatón. Las cuentas, saldos y pagos son ficticios y no hay conexión con CoDi ni con ningún banco.</p>`;
+}
+
+/* ----- Registro ----- */
+const PASOS_REG = ['Datos', 'Huella', 'Palma', 'PIN'];
+function vModo() {
+  const real = ui.modo === 'real';
+  return `<div style="display:flex;justify-content:center;flex:none"><button class="chip ${real ? 'on' : ''}" data-act="modo" aria-label="Cambiar sensor">Sensor: ${real ? 'real del dispositivo' : 'simulado'} · cambiar</button></div>`;
+}
+function vRegistro() {
+  const r = ui.reg;
+  if (r.step === 5) return vRegListo();
+  const stepper = `<div class="stepper" aria-label="Pasos del registro">${PASOS_REG.map((n, i) => `<div class="${i + 1 < r.step ? 'done' : ''} ${i + 1 === r.step ? 'now' : ''}" ${i + 1 === r.step ? 'aria-current="step"' : ''}>${i + 1}. ${n}</div>`).join('')}</div>`;
+  const body = [null, vRegDatos, vRegHuella, vRegPalma, vRegPin][r.step]();
+  const lista = r.step === 1 ? vPersonas() : '';
+  return stepper + body + lista;
+}
+function vRegDatos() {
+  const r = ui.reg, d = r.data;
+  return `<div class="stack">
+    <h2>Tus datos</h2>
+    ${r.error ? `<div class="alert" role="alert">${esc(r.error)}</div>` : ''}
+    <div class="field"><label for="f-nombre">Nombre completo</label><input id="f-nombre" data-f="nombre" value="${esc(d.nombre)}" autocomplete="name" maxlength="60" placeholder="Ej. Ana López Ruiz"></div>
+    <div class="field"><label for="f-celular">Celular a 10 dígitos</label><input id="f-celular" data-f="celular" value="${esc(d.celular)}" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="55 1234 5678"></div>
+    <div class="field"><label for="f-banco">Banco</label><select id="f-banco" data-f="bancoCodigo">${BANCOS.map(([c, n]) => `<option value="${c}" ${d.bancoCodigo === c ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+    <div class="field"><label for="f-clabe">CLABE de 18 dígitos</label><input id="f-clabe" data-f="clabe" value="${esc(d.clabe)}" inputmode="numeric" maxlength="18" autocomplete="off">
+      <span class="help">Es una CLABE de prueba con dígito verificador válido. <button class="link" data-act="clabe" style="display:inline;padding:0">Generar otra</button></span></div>
+    <label class="check"><input type="checkbox" id="f-consent" data-f="consent" ${d.consent ? 'checked' : ''}><span>Autorizo usar mi huella o palma solo para aprobar pagos CoDi. Entiendo que puedo borrar mi registro cuando quiera.</span></label>
+    <button class="btn primary block lg" data-act="reg-next">Continuar</button>
+  </div>`;
+}
+function vRegHuella() {
+  const r = ui.reg, real = ui.modo === 'real', listo = !!r.huella;
+  const sensor = sensorHTML({ estado:listo ? 'ok' : 'idle', icono:listo ? 'check' : 'huella', etiqueta:real ? 'Registrar huella' : 'Sensor de huella', tipo:real ? 'tap' : 'hold' });
+  let instr;
+  if (listo) instr = `<b>Huella registrada</b>${r.huella.real ? 'Tu dispositivo la guardó. Nosotros solo recibimos una llave pública.' : 'Registrada con el sensor simulado.'}`;
+  else if (real) instr = `<b>Toca el sensor</b>Tu dispositivo te pedirá tu huella. Nunca la vemos.`;
+  else instr = `<b>Mantén presionado el sensor</b>Repite 3 veces, como en un lector real.`;
+  return `<div class="stack">
+    <h2>Registra tu huella</h2>
+    ${vModo()}
+    ${sensor}
+    ${!real && !listo ? `<div class="caps" aria-label="Capturas">${[0, 1, 2].map(i => `<i class="${i < r.caps ? 'on' : ''}"></i>`).join('')}</div>` : ''}
+    <p class="instr" id="hint" aria-live="polite">${instr}</p>
+    ${r.error ? `<div class="alert" role="alert">${esc(r.error)}${real ? ' <button class="link" data-act="modo-sim" style="display:inline;padding:0">Usar sensor simulado</button>' : ''}</div>` : ''}
+    <div class="row2"><button class="btn" data-act="reg-back">Atrás</button>
+      <button class="btn primary" data-act="reg-next">${listo ? 'Continuar' : 'Omitir'}</button></div>
+  </div>`;
+}
+function vRegPalma() {
+  const r = ui.reg, listo = !!r.palma;
+  return `<div class="stack">
+    <h2>Registra tu palma <span class="badge warn">Opcional</span></h2>
+    ${sensorHTML({ estado:listo ? 'ok' : 'idle', icono:listo ? 'check' : 'palma', etiqueta:'Sensor de palma', tipo:'hold' })}
+    <p class="instr" id="hint" aria-live="polite">${listo ? '<b>Palma registrada</b>Ya puedes pagar con la mano abierta.' : '<b>Mantén tu palma sobre el sensor</b>Un lector de palma toma la forma de las venas, sin contacto.'}</p>
+    <p class="note">La palma se simula: un lector real necesita un sensor infrarrojo especial. El resto del flujo (firma, límites y liquidación) es igual.</p>
+    ${r.error ? `<div class="alert" role="alert">${esc(r.error)}</div>` : ''}
+    <div class="row2"><button class="btn" data-act="reg-back">Atrás</button>
+      <button class="btn primary" data-act="reg-next">${listo ? 'Continuar' : 'Omitir'}</button></div>
+  </div>`;
+}
+function vRegPin() {
+  const r = ui.reg, d = r.data;
+  const lims = [['20000', '$200'], ['50000', '$500'], ['100000', '$1,000'], ['200000', '$2,000']];
+  return `<div class="stack">
+    <h2>PIN y límite</h2>
+    <p class="hint" style="text-align:left">El PIN es tu respaldo. Se pide cuando un pago pasa de tu límite.</p>
+    ${r.error ? `<div class="alert" role="alert">${esc(r.error)}</div>` : ''}
+    <div class="row2">
+      <div class="field"><label for="f-pin">PIN de 4 dígitos</label><input id="f-pin" data-f="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password" value="${esc(d.pin)}"></div>
+      <div class="field"><label for="f-pin2">Repite tu PIN</label><input id="f-pin2" data-f="pin2" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password" value="${esc(d.pin2)}"></div>
+    </div>
+    <div class="field"><label for="f-limite">Pagos solo con huella o palma hasta</label>
+      <select id="f-limite" data-f="limite">${lims.map(([v, t]) => `<option value="${v}" ${d.limite === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <span class="help">Arriba de este monto se pide huella o palma y también el PIN.</span></div>
+    <div class="row2"><button class="btn" data-act="reg-back">Atrás</button><button class="btn primary" data-act="reg-next">Terminar registro</button></div>
+  </div>`;
+}
+function vRegListo() {
+  const u = db.usuarios.find(x => x.id === ui.reg.userId) || db.usuarios[db.usuarios.length - 1];
+  return `<div class="stack">
+    <div class="exito"><div class="big">${ic('check', 46)}</div><h2>Listo, ${esc(u.nombre.split(' ')[0])}</h2><small>Ya puedes pagar tocando el sensor.</small></div>
+    <div class="tarjeta">
+      <div class="t-n">${esc(u.nombre)}</div>
+      <div class="t-r"><div>${nombreBanco(u.bancoCodigo)}<br>CLABE •••• ${u.clabe.slice(-4)}</div>
+        <div style="text-align:right;display:flex;flex-direction:column;gap:6px;align-items:flex-end">${u.huella ? '<span class="badge">Huella</span>' : ''}${u.palma ? '<span class="badge">Palma</span>' : ''}</div></div>
+    </div>
+    <p class="hint">Saldo de prueba: <b>${money(u.saldo)}</b> · Sin PIN hasta <b>${money(u.limite)}</b></p>
+    <button class="btn primary block lg" data-act="probar" data-arg="${u.id}">Probar un cobro</button>
+    <button class="btn block" data-act="reg-nuevo">Registrar a otra persona</button>
+  </div>`;
+}
+function vPersonas() {
+  if (!db.usuarios.length) return '';
+  return `<div class="stack"><h2>Personas registradas</h2>${db.usuarios.map(u => {
+    const conf = ui.confirmDel === u.id;
+    return `<div class="persona"><span class="avatar" style="background:${tono(u.nombre)}">${esc(inicial(u.nombre))}</span>
+      <div><b>${esc(u.nombre)}</b><small>${nombreBanco(u.bancoCodigo)} · ${money(u.saldo)}</small>
+        <div class="tags">${u.huella ? `<span class="badge ok">Huella${u.huella.real ? ' real' : ''}</span>` : ''}${u.palma ? '<span class="badge ok">Palma</span>' : ''}${u.ejemplo ? '<span class="badge">Ejemplo</span>' : ''}</div></div>
+      <button class="btn ${conf ? 'danger' : ''} del" data-act="borrar" data-arg="${u.id}" aria-label="Borrar registro de ${esc(u.nombre)}">${conf ? 'Confirmar' : ic('trash', 18)}</button></div>`;
+  }).join('')}<small>Borrar elimina la huella, la palma y los datos de esa persona (derechos ARCO).</small></div>`;
+}
+
+/* ----- Sensor (reutilizable) ----- */
+function sensorHTML({ estado = 'idle', icono = 'huella', etiqueta = 'Sensor', tipo = 'hold' }) {
+  const glyph = icono === 'check' ? ic('check', 84) : icono === 'x' ? ic('x', 84) : icono === 'palma' ? palmaSVG() : huellaSVG();
+  return `<div class="sensor" id="sensor" data-state="${estado}">
+    <svg class="ring" viewBox="0 0 228 228" aria-hidden="true"><circle class="bg" cx="114" cy="114" r="100"/><circle class="fg" id="ring" cx="114" cy="114" r="100"/></svg>
+    <button class="pad" id="pad" data-tipo="${tipo}" ${estado === 'ok' ? 'disabled' : ''} aria-label="${etiqueta}. ${tipo === 'hold' ? 'Mantén presionado.' : 'Toca para empezar.'}">${glyph}</button></div>`;
+}
+
+/* ----- Cobrar ----- */
+function vCobrar() {
+  const p = ui.pay;
+  return ({ monto:vCobroMonto, esperando:vEsperando, pin:vPin, procesando:vProcesando, ok:vOk, error:vFalla })[p.stage]();
+}
+function vCobroMonto() {
+  const p = ui.pay, n = db.usuarios.filter(u => u.huella || u.palma).length;
+  const keys = ['1','2','3','4','5','6','7','8','9','00','0','del'];
+  return `
+  <div class="card comercio"><div><small>Cobras como</small><b>${esc(db.comercio.nombre)}</b></div><div class="com-r"><small>Comisión CoDi</small><b class="cero">$0.00</b></div></div>
+  <div class="monto-wrap" aria-live="polite"><div class="monto" id="monto">${money(p.monto)}</div><small>Máximo ${money(MAX)} por cobro en esta demo</small></div>
+  <div class="field"><label for="f-concepto">Concepto</label>
+    <input id="f-concepto" data-pay="concepto" value="${esc(p.concepto)}" maxlength="40" placeholder="Ej. Tacos al pastor" autocomplete="off">
+    <div class="chips">${['Tacos', 'Café', 'Tortillas', 'Refresco', 'Taxi'].map(c => `<button class="chip" data-act="concepto" data-arg="${c}">${c}</button>`).join('')}</div></div>
+  <div class="keypad" role="group" aria-label="Teclado de monto">${keys.map(k => `<button class="key" data-act="key" data-arg="${k}" aria-label="${k === 'del' ? 'Borrar' : k}">${k === 'del' ? ic('del', 24) : k}</button>`).join('')}</div>
+  <button class="btn primary block lg" id="btnCobrar" data-act="cobrar-go" ${p.monto <= 0 || !n ? 'disabled' : ''}>${p.monto > 0 ? 'Cobrar ' + money(p.monto) : 'Escribe un monto'}</button>
+  ${!n ? '<p class="hint">Aún nadie registró huella o palma. Ve a Registro.</p>' : ''}`;
+}
+function vEsperando() {
+  const p = ui.pay, c = p.cobro, real = p.metodo === 'huella' && ui.modo === 'real';
+  const el = elegibles(p.metodo), nh = elegibles('huella').length, np = elegibles('palma').length;
+  let zona;
+  if (!el.length) {
+    zona = `<div class="card ctr stack"><b>${p.metodo === 'huella' ? (ui.modo === 'real' ? 'Nadie tiene huella real en este dispositivo' : 'Nadie tiene huella simulada') : 'Nadie ha registrado palma'}</b>
+      <small>${p.metodo === 'huella' && ui.modo === 'real' ? 'Registra tu huella real en Registro o cambia al sensor simulado.' : 'Registra a alguien en la pestaña Registro.'}</small>
+      <div class="row2">${p.metodo === 'huella' ? `<button class="btn" data-act="modo">Cambiar sensor</button>` : ''}<button class="btn" data-act="tab" data-arg="registro">Ir a Registro</button></div></div>`;
+  } else {
+    zona = `${sensorHTML({ estado:p.error ? 'err' : 'idle', icono:p.error ? 'x' : p.metodo, etiqueta:p.metodo === 'huella' ? 'Sensor de huella' : 'Sensor de palma', tipo:real ? 'tap' : 'hold' })}
+      <p class="instr" id="hint" aria-live="polite">${real ? '<b>Toca el sensor</b>Tu dispositivo pedirá tu huella.' : p.metodo === 'huella' ? '<b>Mantén tu dedo en el sensor</b>Presiona hasta cerrar el círculo.' : '<b>Mantén tu palma en el sensor</b>Presiona hasta cerrar el círculo.'}</p>
+      ${p.error ? `<div class="alert" role="alert">${esc(p.error)}${real ? ' <button class="link" data-act="modo-sim" style="display:inline;padding:0">Usar sensor simulado</button>' : ''}</div>` : ''}
+      ${!real && el.length > 1 ? `<div class="quien"><small>Simulación: ¿quién pone la ${p.metodo === 'huella' ? 'huella' : 'palma'}?</small><div class="chips" style="justify-content:center">${el.map(u => `<button class="chip ${p.quien === u.id ? 'on' : ''}" data-act="quien" data-arg="${u.id}">${esc(u.nombre.split(' ')[0])}</button>`).join('')}</div></div>` : ''}`;
+  }
+  return `
+  <div class="cobro-head"><div><small>${esc(c.concepto)}</small><div class="monto sm">${money(c.monto)}</div></div>
+    <div class="cobro-meta"><span class="folio">${c.folio}</span><span>Vence en <b id="cuenta" style="color:var(--ink)">2:00</b></span></div></div>
+  <div class="seg2" role="group" aria-label="Forma de pago">
+    <button data-act="metodo" data-arg="huella" aria-pressed="${p.metodo === 'huella'}" ${nh || ui.modo === 'real' ? '' : 'disabled'}>${ic('finger', 20)}Huella</button>
+    <button data-act="metodo" data-arg="palma" aria-pressed="${p.metodo === 'palma'}" ${np ? '' : 'disabled'}>${ic('palm', 20)}Palma</button></div>
+  ${vModo()}
+  ${zona}
+  <button class="btn ghost block" data-act="cancelar">Cancelar cobro</button>`;
+}
+function vPin() {
+  const p = ui.pay, u = p.pend.usuario, keys = ['1','2','3','4','5','6','7','8','9','','0','del'];
+  return `
+  <div class="cobro-head"><div><small>${esc(p.cobro.concepto)}</small><div class="monto sm">${money(p.cobro.monto)}</div></div>
+    <div class="cobro-meta"><span class="folio">${p.cobro.folio}</span><span>Vence en <b id="cuenta" style="color:var(--ink)">2:00</b></span></div></div>
+  <div class="ctr stack"><h2>Hola, ${esc(u.nombre.split(' ')[0])}. Escribe tu PIN</h2>
+    <small>Este pago pasa de ${money(u.limite)}, tu límite sin PIN.</small>
+    <div class="pin-dots" id="dots" aria-label="${p.pin.length} de 4 dígitos">${[0, 1, 2, 3].map(i => `<i class="${i < p.pin.length ? 'on' : ''}"></i>`).join('')}</div>
+    <div id="pinErr">${p.error ? `<div class="alert" role="alert">${esc(p.error)}</div>` : ''}</div></div>
+  <div class="keypad" role="group" aria-label="Teclado de PIN">${keys.map(k => k === '' ? '<span></span>' : `<button class="key" data-act="pin-key" data-arg="${k}" aria-label="${k === 'del' ? 'Borrar' : k}">${k === 'del' ? ic('del', 24) : k}</button>`).join('')}</div>
+  <button class="btn ghost block" data-act="cancelar">Cancelar cobro</button>`;
+}
+function vProcesando() {
+  const p = ui.pay;
+  return `<div class="ctr stack"><small>Procesando</small><div class="monto">${money(p.cobro.monto)}</div></div>
+  <ul class="proc" aria-live="polite">${p.pasos.map(s => `<li class="${s.s}"><span class="dot">${s.s === 'ok' ? ic('check', 18) : ''}</span><div><b>${esc(s.t)}</b><small>${esc(s.d)}</small></div></li>`).join('')}</ul>`;
+}
+function vOk() {
+  const r = ui.pay.recibo;
+  const lbl = { desafio:'El desafío coincide con este cobro', origen:'El origen y el dominio son los esperados', biometria:'El dispositivo verificó a la persona (huella o palma)', contador:'El contador de firmas avanzó (anti-copia)', firma:'La firma ECDSA es válida con su llave pública' };
+  return `
+  <div class="exito"><div class="big">${ic('check', 46)}</div><h2>Pago recibido</h2><div class="monto">${money(r.monto)}</div><small>Comisión $0.00 · liquidado por SPEI</small></div>
+  <div class="recibo">
+    <div class="r"><span>Pagó</span><span>${esc(r.pagador)}</span></div>
+    <div class="r"><span>Cobró</span><span>${esc(r.comercio)}</span></div>
+    <div class="r"><span>Concepto</span><span>${esc(r.concepto)}</span></div>
+    <div class="r"><span>Método</span><span>${r.metodo === 'palma' ? 'Palma' : 'Huella'}${r.real ? ' (dispositivo)' : ' (simulada)'}</span></div>
+    <div class="r"><span>Folio CoDi</span><span class="mono">${r.folio}</span></div>
+    <div class="r"><span>Clave de rastreo</span><span class="mono">${r.claveRastreo}</span></div>
+    <div class="r"><span>Fecha</span><span>${fmtFecha(r.ts)}</span></div>
+    <div class="r"><span>Comisión</span><span class="cero">$0.00</span></div>
+  </div>
+  <details class="tec"><summary>Detalles técnicos</summary><ul>
+    ${Object.entries(r.checks).map(([k, v]) => `<li class="${v ? 'si' : 'no'}">${ic(v ? 'check' : 'x', 16)}<span style="color:var(--ink)">${lbl[k]}</span></li>`).join('')}
+    <li style="color:var(--ink-2)"><span class="mono" style="font-family:var(--font-mono);overflow-wrap:anywhere">desafío ${r.desafio.slice(0, 24)}… · credencial ${r.credId.slice(0, 12)}… · contador ${r.contador}</span></li></ul></details>
+  <div class="row2"><button class="btn" data-act="copiar">Copiar comprobante</button><button class="btn primary" data-act="nuevo">Nuevo cobro</button></div>`;
+}
+function vFalla() {
+  const e = ui.pay.fallo;
+  return `<div class="exito mal"><div class="big">${ic('x', 46)}</div><h2>${esc(e.titulo)}</h2><small style="max-width:300px">${esc(e.texto)}</small></div>
+  <div class="note">No se movió dinero. ${e.folio ? 'Folio ' + e.folio + '.' : ''}</div>
+  <div class="row2">${e.reintentar ? '<button class="btn" data-act="reintentar">Reintentar</button>' : ''}<button class="btn primary" data-act="nuevo">Nuevo cobro</button></div>`;
+}
+
+/* ----- Movimientos ----- */
+function vMovs() {
+  const hoyOk = db.movs.filter(m => m.estado === 'ok' && new Date(m.ts).toDateString() === new Date().toDateString());
+  const total = hoyOk.reduce((s, m) => s + m.monto, 0), ahorro = Math.round(total * 0.03);
+  return `
+  <div class="stats">
+    <div class="tile"><small>Cobrado hoy</small><b>${money(total)}</b></div>
+    <div class="tile"><small>Pagos</small><b>${hoyOk.length}</b></div>
+    <div class="tile"><small>Comisión</small><b class="cero">$0.00</b></div>
+  </div>
+  <div class="card"><small>Con una terminal que cobra 3% de comisión (supuesto ilustrativo), hoy habrías pagado</small><div class="monto sm" style="margin-top:2px">${money(ahorro)}</div></div>
+  <h2>Movimientos de ${esc(db.comercio.nombre)}</h2>
+  ${db.movs.length ? `<ul class="movs">${db.movs.map(m => `<li class="mov ${m.estado}"><span class="mv-ic">${ic(m.metodo === 'palma' ? 'palm' : 'finger', 20)}</span>
+    <div class="mv-t"><b>${esc(m.concepto)}</b><small>${esc(m.usuarioNombre)} · ${fmtHora(m.ts)}${m.ejemplo ? ' · ejemplo' : ''}</small>${m.estado !== 'ok' ? `<small class="err">${esc(m.motivo)}</small>` : ''}</div>
+    <div class="mv-m ${m.estado}">${m.estado === 'ok' ? money(m.monto) : 'Rechazado'}</div></li>`).join('')}</ul>` : '<p class="hint">Todavía no hay cobros.</p>'}
+  <button class="btn ${ui.confirmReset ? 'danger' : ''} block" data-act="reset">${ui.confirmReset ? 'Confirmar: borrar todo y reiniciar' : 'Reiniciar demo'}</button>`;
+}
+
+/* ----- Cómo funciona ----- */
+function vInfo() {
+  return `<div class="modal"><div class="backdrop" data-act="info" data-arg="0"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="infoT">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h2 id="infoT">Cómo funciona por dentro</h2><button class="icon-btn" id="infoX" data-act="info" data-arg="0" aria-label="Cerrar">${ic('x', 20)}</button></div>
+    <ol>
+      <li><b>1. Registro</b>Tu dispositivo crea un par de llaves. La privada se queda en su chip seguro y solo se abre con tu huella. Al sistema llega la pública (WebAuthn / FIDO2).</li>
+      <li><b>2. Cobro</b>El comercio captura monto y concepto. Se crea una solicitud CoDi con folio, un número de un solo uso y vigencia de 2 minutos.</li>
+      <li><b>3. Pago</b>Al tocar el sensor, el dispositivo firma un resumen del cobro: monto, concepto, folio y cuenta destino. Si alguien cambia el monto, la firma ya no sirve.</li>
+      <li><b>4. Liquidación</b>Con la firma válida se envía la orden por CoDi y se liquida por SPEI, sin comisión por transacción.</li>
+      <li><b>5. Límites</b>Hasta el límite que elijas basta tu huella o palma. Arriba se pide también tu PIN, y tres errores cancelan el cobro.</li>
+      <li><b>6. Tus datos</b>No se guarda ninguna imagen de tu huella. Puedes borrar tu registro en cualquier momento.</li>
+    </ol>
+    <div class="cols"><div class="card"><h3>Real en este prototipo</h3><ul><li>Biometría del dispositivo con WebAuthn, cuando el navegador lo permite</li><li>Firma del monto y su verificación</li><li>PIN con PBKDF2, límites y vigencia</li><li>Anti repetición y contador</li></ul></div>
+    <div class="card"><h3>Simulado</h3><ul><li>CoDi, SPEI, bancos y saldos</li><li>El sensor de palma</li><li>La huella, si eliges el sensor simulado</li></ul></div></div>
+  </div></div>`;
+}
+
+/* ---------- 6. Acciones ---------- */
+let renderKey = '', ultimaPos = 0;
+function render() {
+  const main = $('#main'), key = ui.tab + (ui.tab === 'cobrar' ? ui.pay.stage : '') + (ui.tab === 'registro' ? ui.reg.step : '');
+  const pos = main ? main.scrollTop : 0;
+  $('#app').innerHTML = vShell();
+  const m2 = $('#main'); if (m2 && key === renderKey) m2.scrollTop = pos;
+  renderKey = key;
+  enlazarSensor();
+  if (ui.info) { const x = $('#infoX'); if (x) x.focus(); }
+}
+
+/* Mantener presionado: sensor simulado */
+function mantener(pad, ms, { onStart, onDone, onCancel }) {
+  const ring = $('#ring'), sensor = $('#sensor'); let t0 = 0, raf = 0, on = false, fin = false;
+  const prog = p => { ring.style.strokeDashoffset = 628.3 * (1 - p); };
+  const tick = () => { if (!on) return; const p = Math.min(1, (performance.now() - t0) / ms); prog(p); if (p >= 1) { on = false; fin = true; sensor.dataset.state = 'ok'; onDone(); } else raf = requestAnimationFrame(tick); };
+  const start = e => { if (fin || on) return; e.preventDefault(); if (e.pointerId != null && pad.setPointerCapture) try { pad.setPointerCapture(e.pointerId); } catch (x) {} on = true; t0 = performance.now(); sensor.dataset.state = 'hold'; if (onStart) onStart(); raf = requestAnimationFrame(tick); };
+  const end = () => { if (!on) return; on = false; cancelAnimationFrame(raf); prog(0); sensor.dataset.state = 'idle'; onCancel(); };
+  pad.addEventListener('pointerdown', start); pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end);
+  pad.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) start(e); });
+  pad.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') end(); });
+  pad.addEventListener('contextmenu', e => e.preventDefault());
+}
+function hint(html) { const h = $('#hint'); if (h) h.innerHTML = html; }
+
+function enlazarSensor() {
+  const pad = $('#pad'); if (!pad || pad.disabled) return;
+  const corto = '<b>Un poco más</b>Mantén presionado hasta que se cierre el círculo.';
+  const sigue = '<b>Sigue presionando…</b>No sueltes hasta que se cierre el círculo.';
+  if (ui.tab === 'registro') {
+    const r = ui.reg;
+    if (r.step === 2 && ui.modo === 'real') pad.addEventListener('click', regHuellaReal);
+    else if (r.step === 2) mantener(pad, 850, { onStart:() => hint(sigue), onCancel:() => hint(corto), onDone:() => regCaptura('huella') });
+    else if (r.step === 3) mantener(pad, 1500, { onStart:() => hint(sigue), onCancel:() => hint(corto), onDone:() => regCaptura('palma') });
+  } else if (ui.tab === 'cobrar' && ui.pay.stage === 'esperando') {
+    const real = ui.pay.metodo === 'huella' && ui.modo === 'real';
+    if (real) pad.addEventListener('click', escanear);
+    else mantener(pad, ui.pay.metodo === 'huella' ? 850 : 1500, { onStart:() => hint(sigue), onCancel:() => hint(corto), onDone:escanear });
+  }
+}
+
+/* --- Registro --- */
+async function regCaptura(que) {
+  const r = ui.reg; r.error = '';
+  if (que === 'huella') {
+    r.caps++; log('BIOMETRÍA', `Captura ${r.caps} de 3 de la huella (simulada).`);
+    if (r.caps < 3) { await sleep(250); return render(); }
+    r.huella = await crearLlaveSim(); log('CRIPTO', 'Par de llaves ECDSA P-256 creado. Se guarda solo la llave pública.');
+  } else {
+    await sleep(200); r.palma = await crearLlaveSim(); log('BIOMETRÍA', 'Palma registrada (simulada).'); log('CRIPTO', 'Par de llaves ECDSA P-256 creado para la palma.');
+  }
+  navigator.vibrate && navigator.vibrate(30);
+  render();
+}
+async function regHuellaReal() {
+  const r = ui.reg, d = r.data; if (r.busy) return; r.busy = true; r.error = '';
+  const s = $('#sensor'); if (s) s.dataset.state = 'hold';
+  log('BIOMETRÍA', 'Pidiendo al dispositivo que cree una credencial con huella (WebAuthn).');
+  try {
+    r.huella = await registrarReal(d.nombre.trim(), digits(d.celular));
+    log('CRIPTO', `Credencial creada. Llave pública guardada (${r.huella.alg === -7 ? 'ES256' : 'RS256'}). La huella no salió del dispositivo.`);
+  } catch (e) {
+    r.error = errBio(e); log('SEGURIDAD', 'Registro biométrico no completado: ' + (e.name || e.message));
+  }
+  r.busy = false; render();
+}
+function errBio(e) {
+  if (e && e.name === 'NotAllowedError') return 'No se detectó tu huella: cancelaste, se agotó el tiempo o este marco bloquea la biometría real.';
+  if (e && (e.name === 'SecurityError' || e.name === 'NotSupportedError')) return 'Este navegador o marco no permite la biometría real. Abre la página en su propia pestaña con HTTPS.';
+  return (e && e.message) || 'No se pudo usar el sensor.';
+}
+function validarDatos(d) {
+  if (d.nombre.trim().length < 3 || !/[a-záéíóúñ]/i.test(d.nombre)) return 'Escribe tu nombre completo.';
+  if (!/^\d{10}$/.test(digits(d.celular))) return 'El celular debe tener 10 dígitos.';
+  if (!clabeValida(d.clabe)) return 'La CLABE no es válida. Revisa que tenga 18 dígitos y el dígito verificador correcto.';
+  if (d.clabe.slice(0, 3) !== d.bancoCodigo) return `Esa CLABE no pertenece a ${nombreBanco(d.bancoCodigo)}. Cambia el banco o genera otra CLABE.`;
+  if (!d.consent) return 'Para continuar acepta el uso de tu huella o palma.';
+  if (db.usuarios.some(u => u.celular === digits(d.celular))) return 'Ya hay una persona registrada con ese celular.';
+  return '';
+}
+async function regNext() {
+  const r = ui.reg, d = r.data; r.error = '';
+  if (r.step === 1) { const e = validarDatos(d); if (e) { r.error = e; return render(); } r.step = 2; r.caps = 0; }
+  else if (r.step === 2) { r.step = 3; }
+  else if (r.step === 3) { if (!r.huella && !r.palma) { r.error = 'Registra al menos la huella o la palma para continuar.'; return render(); } r.step = 4; }
+  else if (r.step === 4) {
+    if (!/^\d{4}$/.test(d.pin)) { r.error = 'El PIN debe tener 4 dígitos.'; return render(); }
+    if (d.pin !== d.pin2) { r.error = 'Los PIN no coinciden.'; return render(); }
+    const u = { id:uid(), nombre:d.nombre.trim(), celular:digits(d.celular), bancoCodigo:d.bancoCodigo, clabe:d.clabe, saldo:300000, limite:Number(d.limite),
+                pin:await hashPin(d.pin), huella:r.huella, palma:r.palma, creado:Date.now() };
+    db.usuarios.push(u); persist(); r.userId = u.id; r.step = 5;
+    log('SISTEMA', `Alta de ${u.nombre}: ${[u.huella && 'huella', u.palma && 'palma'].filter(Boolean).join(' y ')}. PIN guardado con PBKDF2. Límite sin PIN ${money(u.limite)}.`);
+  }
+  render();
+}
+
+/* --- Cobro --- */
+const elegibles = metodo => db.usuarios.filter(u => { const m = u[metodo]; if (!m) return false; if (metodo === 'palma') return true; return ui.modo === 'real' ? m.real : !m.real; });
+function iniciarCobro() {
+  const p = ui.pay; if (p.monto <= 0) return;
+  p.cobro = CoDi.crearCobro({ monto:p.monto, concepto:(p.concepto || '').trim() || 'Compra' });
+  p.metodo = elegibles('huella').length || ui.modo === 'real' ? 'huella' : 'palma';
+  elegirQuien(); p.stage = 'esperando'; p.error = ''; p.pin = ''; p.pinTry = 0;
+  log('CODI', `Cobro ${p.cobro.folio} por ${money(p.monto)} (${p.cobro.concepto}). Comisión $0.00. Vence en 2 minutos.`);
+  cuentaRegresiva(); render();
+}
+function elegirQuien() {
+  const p = ui.pay, el = elegibles(p.metodo);
+  if (!el.some(u => u.id === p.quien)) p.quien = (el.find(u => u.id === ui.reg.userId) || el[el.length - 1] || {}).id || null;
+}
+function cuentaRegresiva() {
+  clearInterval(timer);
+  timer = setInterval(() => {
+    const p = ui.pay;
+    if (!p.cobro || !['esperando', 'pin'].includes(p.stage)) return clearInterval(timer);
+    const s = Math.max(0, Math.ceil((p.cobro.exp - Date.now()) / 1000)), el = $('#cuenta');
+    if (el) el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    if (s <= 0 && !p.busy) { clearInterval(timer); fallar({ titulo:'El cobro venció', texto:'Pasaron más de 2 minutos. Crea un cobro nuevo para volver a intentar.', reintentar:false, folio:p.cobro.folio }); log('SEGURIDAD', `Cobro ${p.cobro.folio} vencido sin pago.`); render(); }
+  }, 500);
+}
+function fallar(f) { ui.pay.fallo = f; ui.pay.stage = 'error'; ui.pay.busy = false; clearInterval(timer); }
+
+async function escanear() {
+  const p = ui.pay; if (p.busy || p.stage !== 'esperando') return;
+  p.busy = true; p.error = '';
+  const usarReal = p.metodo === 'huella' && ui.modo === 'real', sensor = $('#sensor');
+  try {
+    const desafio = await CoDi.desafio(p.cobro);
+    log('CRIPTO', `Desafío = SHA-256(folio, monto, concepto, destino, nonce, vigencia) = ${hex(desafio).slice(0, 16)}…`);
+    let res;
+    if (usarReal) {
+      if (sensor) sensor.dataset.state = 'hold';
+      log('BIOMETRÍA', 'Pidiendo la huella al dispositivo (WebAuthn, verificación obligatoria).');
+      res = await autorizarReal(desafio, elegibles('huella'));
+    } else {
+      elegirQuien(); const u = db.usuarios.find(x => x.id === p.quien);
+      if (!u) throw new Error('No hay a quién cobrarle con este método.');
+      log('BIOMETRÍA', `${p.metodo === 'huella' ? 'Huella' : 'Palma'} reconocida: ${u.nombre} (sensor simulado).`);
+      res = await autorizarSim(u, p.metodo, desafio);
+    }
+    const m = res.usuario[p.metodo]; if (res.ok) { m.signCount = res.contador; persist(); }
+    log('CRIPTO', res.ok ? `Firma válida de ${res.usuario.nombre}. Contador ${res.contador}.` : 'La firma NO es válida: ' + Object.entries(res.checks).filter(([, v]) => !v).map(([k]) => k).join(', '));
+    p.pend = { ...res, desafio:hex(desafio) };
+    if (!res.ok) { p.busy = false; throw new Error('La firma no se pudo validar. Intenta de nuevo.'); }
+    p.busy = false;
+    if (p.cobro.monto > res.usuario.limite) {
+      p.stage = 'pin'; p.pin = ''; p.pinTry = 0; p.error = '';
+      log('SEGURIDAD', `El monto ${money(p.cobro.monto)} supera el límite sin PIN (${money(res.usuario.limite)}). Se pide PIN.`);
+      render();
+    } else await procesar();
+  } catch (e) {
+    p.busy = false; p.error = errBio(e); log('SEGURIDAD', 'Biometría no completada: ' + (e.name || e.message));
+    if (p.stage === 'esperando') render();
+  }
+}
+
+async function procesar() {
+  const p = ui.pay, res = p.pend, u = res.usuario, c = p.cobro, t0 = performance.now(); clearInterval(timer); p.busy = true; p.stage = 'procesando';
+  p.pasos = [
+    { t:(p.metodo === 'huella' ? 'Huella' : 'Palma') + ' reconocida', d:u.nombre, s:'ok' },
+    { t:'Firma válida sobre este cobro', d:`${money(c.monto)} · ${c.folio}`, s:'run' },
+    { t:'Orden enviada por CoDi', d:'Comisión $0.00', s:'wait' },
+    { t:'Liquidación por SPEI', d:db.comercio.nombre, s:'wait' }
+  ]; render();
+  await sleep(400); p.pasos[1].s = 'ok'; p.pasos[2].s = 'run'; log('CODI', `Orden de pago ${c.folio} enviada con la firma como evidencia.`); render();
+  await sleep(450); p.pasos[2].s = 'ok'; p.pasos[3].s = 'run'; render();
+  try {
+    const liq = await CoDi.liquidar(c, u);
+    p.pasos[3].s = 'ok'; render(); await sleep(350);
+    const ms = Math.round(performance.now() - t0);
+    db.movs.unshift({ folio:c.folio, monto:c.monto, concepto:c.concepto, metodo:p.metodo, ts:Date.now(), estado:'ok', usuarioId:u.id, usuarioNombre:u.nombre, claveRastreo:liq.claveRastreo, comision:0 }); persist();
+    p.recibo = { monto:c.monto, concepto:c.concepto, pagador:u.nombre, comercio:db.comercio.nombre, metodo:p.metodo, real:res.real, folio:c.folio, claveRastreo:liq.claveRastreo, ts:Date.now(), checks:res.checks, desafio:res.desafio, credId:res.credId, contador:res.contador };
+    log('SPEI', `Liquidado ${money(c.monto)} a ${db.comercio.nombre}. Clave de rastreo ${liq.claveRastreo}. Duración de la demo: ${(ms / 1000).toFixed(1)} s.`);
+    p.stage = 'ok'; p.busy = false; navigator.vibrate && navigator.vibrate([40, 40, 80]);
+  } catch (e) {
+    db.movs.unshift({ folio:c.folio, monto:c.monto, concepto:c.concepto, metodo:p.metodo, ts:Date.now(), estado:'fallido', motivo:e.mensaje || 'No se pudo liquidar.', usuarioId:u.id, usuarioNombre:u.nombre }); persist();
+    log('SPEI', `Pago rechazado (${e.codigo || 'ERROR'}): ${e.mensaje || e.message}`);
+    fallar({ titulo:e.codigo === 'SALDO' ? 'Saldo insuficiente' : 'No se pudo cobrar', texto:e.mensaje || 'Ocurrió un error al liquidar.', reintentar:false, folio:c.folio });
+  }
+  render();
+}
+
+async function pinTecla(k) {
+  const p = ui.pay; if (p.busy) return;
+  if (k === 'del') p.pin = p.pin.slice(0, -1); else if (p.pin.length < 4) p.pin += k;
+  const dots = $('#dots'); if (dots) dots.innerHTML = [0, 1, 2, 3].map(i => `<i class="${i < p.pin.length ? 'on' : ''}"></i>`).join('');
+  if (p.pin.length < 4) return;
+  p.busy = true; const u = p.pend.usuario;
+  if (await pinCorrecto(u, p.pin)) { p.busy = false; log('SEGURIDAD', 'PIN correcto.'); await procesar(); }
+  else {
+    p.pinTry++; p.pin = ''; p.busy = false;
+    log('SEGURIDAD', `PIN incorrecto (${p.pinTry} de 3).`);
+    if (p.pinTry >= 3) { db.movs.unshift({ folio:p.cobro.folio, monto:p.cobro.monto, concepto:p.cobro.concepto, metodo:p.metodo, ts:Date.now(), estado:'fallido', motivo:'PIN incorrecto 3 veces', usuarioId:u.id, usuarioNombre:u.nombre }); persist(); fallar({ titulo:'Cobro cancelado', texto:'El PIN fue incorrecto 3 veces. Por seguridad se canceló este cobro.', reintentar:false, folio:p.cobro.folio }); render(); }
+    else { p.error = `PIN incorrecto. Te quedan ${3 - p.pinTry} intentos.`; render(); }
+  }
+}
+
+function resetPay() { clearInterval(timer); ui.pay = nuevoPay(); }
+function actualizarMonto() {
+  const p = ui.pay, m = $('#monto'), b = $('#btnCobrar'), n = db.usuarios.filter(u => u.huella || u.palma).length;
+  if (m) m.textContent = money(p.monto);
+  if (b) { b.textContent = p.monto > 0 ? 'Cobrar ' + money(p.monto) : 'Escribe un monto'; b.disabled = p.monto <= 0 || !n; }
+}
+function comprobante() {
+  const r = ui.pay.recibo;
+  return `COMPROBANTE TOCA Y PAGA (PROTOTIPO)\nMonto: ${money(r.monto)}\nComisión: $0.00\nPagó: ${r.pagador}\nCobró: ${r.comercio}\nConcepto: ${r.concepto}\nFolio CoDi: ${r.folio}\nClave de rastreo: ${r.claveRastreo}\nFecha: ${fmtFecha(r.ts)}`;
+}
+
+function act(a, arg) {
+  const r = ui.reg, p = ui.pay;
+  switch (a) {
+    case 'tab': ui.tab = arg; render(); break;
+    case 'info': ui.info = arg === '1'; render(); break;
+    case 'log': ui.logOpen = !ui.logOpen; render(); break;
+    case 'modo': cambiarModo(); break;
+    case 'modo-sim': ui.modo = 'sim'; r.error = ''; p.error = ''; if (ui.tab === 'cobrar' && p.stage === 'esperando') { p.metodo = elegibles('huella').length ? 'huella' : 'palma'; elegirQuien(); } render(); break;
+    case 'clabe': r.data.clabe = genClabe(r.data.bancoCodigo); r.clabeAuto = true; render(); break;
+    case 'reg-next': regNext(); break;
+    case 'reg-back': r.step = Math.max(1, r.step - 1); r.error = ''; r.caps = 0; render(); break;
+    case 'reg-nuevo': ui.reg = nuevoReg(); render(); break;
+    case 'probar': p.quien = arg; ui.tab = 'cobrar'; render(); break;
+    case 'borrar': if (ui.confirmDel === arg) { const u = db.usuarios.find(x => x.id === arg); db.usuarios = db.usuarios.filter(x => x.id !== arg); persist(); ui.confirmDel = null; log('SEGURIDAD', `Se borraron la huella, la palma y los datos de ${u.nombre} (derechos ARCO).`); } else ui.confirmDel = arg; render(); break;
+    case 'concepto': p.concepto = arg; { const i = $('#f-concepto'); if (i) i.value = arg; } break;
+    case 'key': { let v = p.monto; if (arg === 'del') v = Math.floor(v / 10); else v = v * (arg === '00' ? 100 : 10) + (arg === '00' ? 0 : Number(arg)); if (v <= MAX) p.monto = v; actualizarMonto(); break; }
+    case 'cobrar-go': iniciarCobro(); break;
+    case 'metodo': p.metodo = arg; p.error = ''; elegirQuien(); render(); break;
+    case 'quien': p.quien = arg; render(); break;
+    case 'pin-key': pinTecla(arg); break;
+    case 'cancelar': log('SISTEMA', `Cobro ${p.cobro ? p.cobro.folio : ''} cancelado por el comercio.`); resetPay(); render(); break;
+    case 'nuevo': resetPay(); render(); break;
+    case 'reintentar': p.stage = 'esperando'; render(); break;
+    case 'copiar': try { navigator.clipboard.writeText(comprobante()).then(() => toast('Comprobante copiado'), () => toast('No se pudo copiar')); } catch (e) { toast('No se pudo copiar'); } break;
+    case 'reset': if (ui.confirmReset) { seedDB().then(d => { db = d; persist(); ui.confirmReset = false; ui.reg = nuevoReg(); resetPay(); logs.length = 0; log('SISTEMA', 'Demo reiniciada con datos de ejemplo.'); render(); }); } else { ui.confirmReset = true; render(); } break;
+  }
+}
+function cambiarModo() {
+  if (ui.modo === 'sim') {
+    if (!window.PublicKeyCredential) return toast('Este navegador no soporta biometría real (WebAuthn).');
+    ui.modo = 'real'; if (ui.framed) toast('Estás dentro de un marco: si la biometría real no abre, usa el sensor simulado.');
+  } else ui.modo = 'sim';
+  ui.reg.error = ''; ui.pay.error = '';
+  if (ui.tab === 'cobrar' && ui.pay.stage === 'esperando') { const p = ui.pay; if (p.metodo === 'huella' && ui.modo === 'sim' && !elegibles('huella').length && elegibles('palma').length) p.metodo = 'palma'; elegirQuien(); }
+  log('SISTEMA', 'Sensor de huella: ' + (ui.modo === 'real' ? 'real del dispositivo (WebAuthn).' : 'simulado.'));
+  render();
+}
+
+/* Entradas de texto: se guardan sin volver a pintar */
+function alEscribir(e) {
+  const t = e.target, f = t.dataset.f;
+  if (t.dataset.pay === 'concepto') { ui.pay.concepto = t.value; return; }
+  if (!f) return;
+  const d = ui.reg.data;
+  d[f] = t.type === 'checkbox' ? t.checked : t.value;
+  if (f === 'celular') { const c = digits(t.value).slice(0, 10); t.value = c.length === 10 ? fmtCel(c) : c; d.celular = t.value; }
+  if (f === 'clabe') { t.value = d.clabe = digits(t.value).slice(0, 18); ui.reg.clabeAuto = false; }
+  if (f === 'pin' || f === 'pin2') t.value = d[f] = digits(t.value).slice(0, 4);
+  if (f === 'bancoCodigo' && e.type === 'change') { if (ui.reg.clabeAuto) d.clabe = genClabe(d.bancoCodigo); render(); }
+}
+
+/* ---------- 7. Arranque ---------- */
+async function init() {
+  const app = $('#app');
+  if (!(window.crypto && crypto.subtle)) { app.innerHTML = '<div style="padding:24px;font:16px system-ui">Esta demo necesita HTTPS (o localhost) para usar criptografía del navegador.</div>'; return; }
+  db = Store.load();
+  if (!db || db.v !== 1) { db = await seedDB(); persist(); }
+  let framed = false; try { framed = window.self !== window.top; } catch (e) { framed = true; }
+  const realOk = await realDisponible();
+  ui = { tab:'inicio', modo:realOk && !framed ? 'real' : 'sim', realOk, framed, info:false, logOpen:false, confirmDel:null, confirmReset:false, reg:nuevoReg(), pay:nuevoPay() };
+  log('SISTEMA', `Demo lista. Sensor de huella: ${ui.modo === 'real' ? 'real del dispositivo (WebAuthn)' : 'simulado' + (framed ? ' (la página está dentro de un marco)' : !realOk ? ' (este equipo no reporta lector biométrico)' : '')}.`);
+  app.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b && !b.disabled) act(b.dataset.act, b.dataset.arg); });
+  app.addEventListener('input', alEscribir); app.addEventListener('change', alEscribir);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && ui.info) { ui.info = false; render(); } });
+  render();
+}
+init();
+</script>
+</body>
+</html>
