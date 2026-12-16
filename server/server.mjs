@@ -31,7 +31,8 @@ export function configurar(env = process.env) {
     real, apiKey: env.PEY_API_KEY || '', peyUrl: (env.PEY_API_URL || 'https://api.pey.mx').replace(/\/+$/, ''),
     cuenta: env.PEY_BANK_ACCOUNT_ID || '', secretoWebhook: env.PEY_WEBHOOK_SECRET || '', token: env.TERMINAL_TOKEN || '',
     origen: env.ALLOWED_ORIGIN || (real ? '' : '*'), montoMax: Number(env.MONTO_MAXIMO || (real ? 100 : 10000)),
-    mockMs: Number(env.MOCK_PAGO_MS || 4000), puerto: Number(env.PORT || 8787), estatico: env.SERVIR_ESTATICO !== '0', raiz: RAIZ
+    mockMs: Number(env.MOCK_PAGO_MS || 4000), puerto: Number(env.PORT || 8787), estatico: env.SERVIR_ESTATICO !== '0', raiz: RAIZ,
+    proxy: !!env.RENDER                        // Render define RENDER=true: la IP del visitante viene en x-forwarded-for
   };
   if (real && !cfg.token) throw new Error('Con PEY_API_KEY debes definir también TERMINAL_TOKEN: sin él cualquiera podría mandar cobros con tu cuenta.');
   return cfg;
@@ -55,6 +56,11 @@ export function verificarWebhook(secreto, cabeceras, cuerpo, ahora = Date.now())
 
 const TIPOS = { '.html':'text/html; charset=utf-8', '.mjs':'text/javascript; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.json':'application/json',
                 '.wasm':'application/wasm', '.task':'application/octet-stream', '.css':'text/css; charset=utf-8', '.png':'image/png', '.svg':'image/svg+xml', '.txt':'text/plain; charset=utf-8' };
+
+const montoIgual = (a, b) => Math.round(Number(a) * 100) === Math.round(Number(b) * 100);
+
+/* Pey reporta el total; si hubiera propina o comisión al pagador, lo que pidió la terminal viene en amountBreakdown.base */
+const montoBase = t => t.amountBreakdown?.base ?? t.amount;
 
 export function crearServidor(cfg = configurar()) {
   const cobros = new Map();            // id -> { estado, monto, creado, expira, fuente }
@@ -90,12 +96,12 @@ export function crearServidor(cfg = configurar()) {
     return { ok: r.ok, status: r.status, datos };
   }
 
-  function validar(b) {
+  function validar(b, conCelular = true) {
     const monto = Number(b.monto), centavos = Math.round(monto * 100);
     if (!(monto > 0) || monto > cfg.montoMax) return { error: `El monto debe ser mayor a $0 y de máximo $${cfg.montoMax} MXN.` };
     if (Math.abs(centavos - monto * 100) > 1e-6) return { error: 'El monto admite máximo 2 decimales.' };
     const celular = String(b.celular || '');
-    if (!/^\d{10}$/.test(celular)) return { error: 'El celular debe tener 10 dígitos.' };
+    if (conCelular && !/^\d{10}$/.test(celular)) return { error: 'El celular debe tener 10 dígitos.' };
     const concepto = String(b.concepto || 'Compra').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 40) || 'Compra';
     const folio = String(b.folio || '').replace(/[^\w-]/g, '').slice(0, 20);
     const numRef = (folio.match(/\d+/g) || ['0']).join('').slice(-7) || '0';
@@ -137,8 +143,52 @@ export function crearServidor(cfg = configurar()) {
       if (r.status === 404) return json(res, 404, { error: 'No existe ese cobro.' });
       if (!r.ok) return json(res, 502, { error: 'No se pudo consultar a pey.' });
       const pagado = r.datos.status === 'PAID';
+      if (pagado && local && montoBase(r.datos) != null && !montoIgual(montoBase(r.datos), local.monto)) { console.error('[pey] el monto pagado no coincide'); return json(res, 409, { error: 'El monto pagado no coincide con el cobro. Revisa la transacción.' }); }
       if (pagado && local) { local.estado = 'PAID'; local.fechaPago = r.datos.datePaid; }
       return json(res, 200, { estado: r.datos.status, pagado, fechaPago: r.datos.datePaid || null });
+    } catch { return json(res, 502, { error: 'No se pudo contactar a pey.' }); }
+  }
+
+  /* QR CoDi: para quien no está registrado. Lo paga cualquiera desde la app de su banco. */
+  async function crearQr(req, res) {
+    let b; try { b = JSON.parse(await leer(req)); } catch { return json(res, 400, { error: 'El cuerpo debe ser JSON válido.' }); }
+    const v = validar(b || {}, false); if (v.error) return json(res, 400, v);
+    limpiar();
+    const expira = Date.now() + EXPIRACION_S * 1000;
+    if (!cfg.real) {
+      const id = 'SIMQR' + randomBytes(8).toString('hex').toUpperCase(), c = { estado: 'PENDING', monto: v.monto, creado: Date.now(), expira, fuente: 'simulado', qr: true };
+      cobros.set(id, c);
+      setTimeout(() => { c.estado = 'PAID'; c.fechaPago = Math.floor(Date.now() / 1000); }, cfg.mockMs).unref();
+      return json(res, 200, { qrId: id, imagen: null, expira, modo: 'simulado' });
+    }
+    try {
+      const cuerpo = { amount: v.monto, concept: v.concepto, expiration: EXPIRACION_S, numRef: v.numRef, generateImage: true,
+                       ...(cfg.cuenta ? { bankAccountId: cfg.cuenta } : {}), metadata: { folio: v.folio, origen: 'toca-y-paga' } };
+      const r = await pey('/codi/qr', { method: 'POST', body: JSON.stringify(cuerpo) });
+      if (!r.ok) {
+        console.error(`[pey] /codi/qr respondió ${r.status}`);
+        return json(res, r.status === 400 ? 400 : r.status === 429 ? 429 : 502, { error: r.status === 400 ? 'pey rechazó el QR: ' + String(r.datos.message || r.datos.error || 'datos inválidos').slice(0, 160) : r.status === 429 ? 'pey recibió demasiadas solicitudes. Espera un momento.' : 'pey no pudo crear el QR en este momento.' });
+      }
+      const id = String(r.datos.id || ''), imagen = String(r.datos.qrImage || '').replace(/^data:image\/png;base64,/, '');
+      if (!id || !/^[A-Za-z0-9+/=\s]+$/.test(imagen)) return json(res, 502, { error: 'pey no devolvió la imagen del QR.' });
+      cobros.set(id, { estado: 'PENDING', monto: v.monto, creado: Date.now(), expira, fuente: 'pey', qr: true });
+      return json(res, 200, { qrId: id, imagen: imagen.replace(/\s/g, ''), expira, modo: 'pey' });
+    } catch (e) { console.error('[pey] error de red:', e.name); return json(res, 502, { error: 'No se pudo contactar a pey.' }); }
+  }
+
+  async function estadoQr(id, res) {
+    if (!/^[\w-]{6,64}$/.test(id)) return json(res, 400, { error: 'Identificador inválido.' });
+    const c = cobros.get(id); if (!c || !c.qr) return json(res, 404, { error: 'No existe ese QR.' });
+    const listo = () => json(res, 200, { estado: 'PAID', pagado: true, fechaPago: c.fechaPago || null, transactionId: c.transactionId || null });
+    if (c.estado === 'PAID') return listo();
+    if (!cfg.real) return json(res, 200, { estado: c.estado, pagado: false });
+    try {
+      const r = await pey('/transaction/codi/qr/' + encodeURIComponent(id));
+      if (r.status === 404) return json(res, 200, { estado: 'PENDING', pagado: false });      // todavía nadie lo ha pagado
+      if (!r.ok) return json(res, 502, { error: 'No se pudo consultar a pey.' });
+      const t = (Array.isArray(r.datos.items) ? r.datos.items : []).find(x => x.status === 'PAID' && montoIgual(montoBase(x), c.monto));
+      if (t) { c.estado = 'PAID'; c.fechaPago = t.datePaid; c.transactionId = t.id; return listo(); }
+      return json(res, 200, { estado: 'PENDING', pagado: false });
     } catch { return json(res, 502, { error: 'No se pudo contactar a pey.' }); }
   }
 
@@ -175,7 +225,7 @@ export function crearServidor(cfg = configurar()) {
 
   return http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url, 'http://x'), ip = req.socket.remoteAddress || '?';
+      const url = new URL(req.url, 'http://x'), ip = (cfg.proxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '?';
       if (url.pathname.startsWith('/api/')) {
         cors(req, res);
         if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
@@ -184,6 +234,9 @@ export function crearServidor(cfg = configurar()) {
         if (url.pathname === '/api/webhooks/pey' && req.method === 'POST') return await webhook(req, res);
         if (!autorizado(req)) return json(res, 401, { error: 'Clave de terminal incorrecta.' });
         if (url.pathname === '/api/cobros' && req.method === 'POST') { if (!limite('cobros:' + ip, 30)) return json(res, 429, { error: 'Demasiados cobros por minuto.' }); return await crearCobro(req, res); }
+        if (url.pathname === '/api/qr' && req.method === 'POST') { if (!limite('cobros:' + ip, 30)) return json(res, 429, { error: 'Demasiados cobros por minuto.' }); return await crearQr(req, res); }
+        const q = url.pathname.match(/^\/api\/qr\/([^/]+)$/);
+        if (q && req.method === 'GET') return await estadoQr(q[1], res);
         const m = url.pathname.match(/^\/api\/cobros\/([^/]+)$/);
         if (m && req.method === 'GET') return await estadoCobro(m[1], res);
         return json(res, 404, { error: 'No encontrado' });

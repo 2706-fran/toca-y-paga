@@ -1,15 +1,15 @@
 # Toca y Paga
 
-Prototipo de pago con **huella o palma de la mano** sobre **CoDi**. La persona se registra una vez, el comercio captura el monto y ella se identifica con su huella o su palma. La biometría firma ese cobro exacto.
+**Tu palma te encuentra, tu banco autoriza.** Prototipo de cobro **CoDi** para clientela frecuente: la persona se registra una vez y después solo muestra la palma. El cobro le llega al celular y lo aprueba en la app de su banco, sin escanear ni dictar su número. Quien no está registrado paga con un **QR CoDi** en la misma terminal.
 
 Todo está en español de México. La app es una sola página (`index.html`) y funciona sola, sin servidor. Si quieres cobros CoDi de verdad, se le suma un servidor pequeño (`server/server.mjs`) que habla con la API de [pey.mx](https://docs.pey.mx).
 
 ## Para el jurado
 
-- **Demo en línea:** <https://2706-fran.github.io/toca-y-paga/>. Se abre en cualquier navegador, sin instalar nada. Con HTTPS funcionan la cámara (palma) y la huella real del celular.
+- **Demo en línea:** <https://toca-y-paga.onrender.com>. Sin clave de terminal todo se simula; con la clave cobra de verdad por Pey. El servidor gratuito puede tardar hasta un minuto en despertar.
 - **Video (2 min 8 s):** [`entrega/toca-y-paga-demo.mp4`](entrega/toca-y-paga-demo.mp4), con el guion en [`entrega/guion-video.md`](entrega/guion-video.md). Muestra el flujo completo: registro de huella y palma, cobro, reconocimiento de la palma por cámara, solicitud CoDi, aprobación del banco y recibo.
 - **Recorrido de 1 minuto:** en **Cobrar**, escribe un monto y toca Cobrar. Mantén presionado el sensor para pagar con María, que ya viene registrada. Luego, en **Registro**, crea tu perfil, registra tu palma con la cámara y paga con ella. El ícono de arriba a la derecha abre el **Registro técnico**, que muestra cada paso.
-- **Qué es real en la demo en línea:** la huella del dispositivo (WebAuthn), la firma del cobro y su verificación, el PIN, los límites y el detector de manos de la palma. **Simulados:** CoDi, SPEI, los bancos y los saldos. La demo en línea no tiene servidor: el cobro con Pey real necesita el servidor de este repositorio (ver más abajo).
+- **Qué es real sin la clave:** el detector de manos, la prueba de vida por gesto, la firma del cobro y el PIN. **Simulados sin la clave:** CoDi, SPEI, los bancos y los saldos.
 - **Límites honestos:** la palma por cámara es geometría de la mano, no un lector de venas, y no se ha medido con qué frecuencia confunde a dos personas. Más detalle en [Límites que debes conocer](#límites-que-debes-conocer).
 
 ## Tres formas de usarlo
@@ -48,14 +48,15 @@ La página detecta sola al servidor que la sirve. Si el servidor está en otro s
 1. Un detector de manos (MediaPipe HandLandmarker, en `vendor/mediapipe/`) corre **en tu navegador**. La imagen no sale del equipo ni se guarda.
 2. Del detector salen 21 puntos de la mano. Con ellos se calculan **26 medidas de proporción** (largo de cada hueso entre la base de la palma y la punta de cada dedo, normalizado por el tamaño de la palma). Esa lista de números es la plantilla.
 3. Al registrar con cámara se toman 10 cuadros seguidos con la mano abierta y quieta, y se guarda la mediana. Con foto se usa un solo cuadro.
-4. Al pagar se compara contra las plantillas registradas. Si coincide con una persona, se autoriza. Si coincide con varias, la pantalla pide confirmar quién es. Si no coincide con nadie, se rechaza.
+4. Al pagar con la cámara se pide además un **gesto al azar** (levantar el índice o hacer la V). Si la mano sale del cuadro o no hace el gesto en 10 segundos, se empieza de nuevo.
+5. Se compara contra las plantillas registradas. En cobros reales la pantalla pregunta "¿Eres tú?" antes de enviar nada. Si coincide con una persona, se autoriza. Si coincide con varias, la pantalla pide confirmar quién es. Si no coincide con nadie, se rechaza.
 
 ### Límites que debes conocer
 
 Esto es **geometría de la mano vista con una cámara común**, no un lector de venas de palma.
 
 - **No está validado entre personas distintas.** Se probó que distingue una mano abierta de un puño y que reconoce la misma mano, pero no hay datos suficientes para medir con qué frecuencia confunde a dos personas. Antes de usarlo con gente real, mide con manos reales de varias personas.
-- **Se puede engañar con una foto de la mano.** Por eso subir foto al pagar está marcado "solo para la demo". Un sistema real necesita hardware que lea las venas o detección de vida.
+- **El gesto al azar frena una foto fija, no todo.** Un video preparado o alguien que cambie la foto por su propia mano podría pasar. En cobros reales no se aceptan fotos subidas. Un sistema de producción necesita un lector de venas.
 - **Los umbrales son ajustables.** Están en `index.html`: `UMBRAL_PALMA` (0.035) y `MARGEN_PALMA` (0.008). El **Registro técnico** muestra la distancia de cada intento contra cada persona, útil para calibrar: baja el umbral si dos personas se confunden, súbelo si a una misma persona no la reconoce.
 - **Con pey, el banco es la segunda llave.** Aunque la palma se confunda, el cobro solo se hace si la persona lo aprueba en su banco. Lo peor que pasa es una notificación que no esperaba.
 
@@ -68,7 +69,12 @@ Terminal (la página)        Tu servidor               pey.mx            Banco d
   huella o palma  ──►  POST /api/cobros  ──►  POST /codi/pn  ──►  notificación CoDi
                                                                    la persona aprueba
   espera y consulta ◄─  GET /api/cobros/:id ◄─ GET /transaction/:id ◄─ pagado
+
+  sin registro    ──►  POST /api/qr      ──►  POST /codi/qr   ──►  QR CoDi en pantalla
+  espera y consulta ◄─  GET /api/qr/:id  ◄─ GET /transaction/codi/qr/:id ◄─ pagado
 ```
+
+El servidor solo da por pagado un cobro si el monto que reporta Pey es el que pidió la terminal.
 
 1. La huella o la palma identifica a la persona. Ya tenemos su celular de cuando se registró.
 2. El servidor pide a pey un cobro CoDi por número de celular (`POST /codi/pn`).
@@ -162,7 +168,6 @@ Dentro de `index.html`: utilidades · almacenamiento · criptografía y biometr�
 
 ## Ideas para seguir
 
-- Código QR de respaldo con el cobro CoDi para quien no esté registrado.
 - Modo comercio con varios cajeros y corte de caja.
 - Pagos entre personas ("toca para enviarme $50").
 - Recibo por WhatsApp o correo.

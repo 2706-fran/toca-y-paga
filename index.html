@@ -143,7 +143,7 @@ b{font-weight:700}
 .tarjeta .badge{background:rgba(255,255,255,.18);color:inherit}
 
 /* ---------- Sensor ---------- */
-.sensor{position:relative;width:228px;height:228px;margin:4px auto}
+.sensor{flex:none;position:relative;width:228px;height:228px;margin:4px auto}
 .sensor .ring{position:absolute;inset:0;transform:rotate(-90deg)}
 .sensor .ring circle{fill:none;stroke-width:7;stroke-linecap:round}
 .sensor .ring .bg{stroke:var(--line)}
@@ -229,6 +229,8 @@ details.tec .no{color:var(--err)}
 .cam[data-state="camara"] .guia svg{color:#fff;opacity:.25}
 .cam[data-state="foto"] .guia{display:none}
 .cam-msg{position:absolute;left:10px;right:10px;bottom:12px;padding:8px 12px;border-radius:12px;background:rgba(15,27,51,.84);color:#fff;font-weight:600;font-size:14px;text-align:center}
+.qr-img{width:min(100%,260px);height:auto;background:#fff;padding:12px;border-radius:16px;margin:0 auto;image-rendering:pixelated}
+.qr-demo{width:min(100%,260px);aspect-ratio:1;margin:0 auto;border:2px dashed var(--line);border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;color:var(--ink-2);text-align:center}
 .cam-barra{position:absolute;left:0;bottom:0;height:6px;width:0;background:var(--accent);transition:width .12s}
 .cam[data-state="err"]{border-color:var(--err)}
 .cam[data-state="cargando"] .guia svg{animation:pulso2 1.2s ease-in-out infinite alternate}
@@ -528,6 +530,28 @@ const Palma = {
   }
 };
 
+/* Prueba de vida: después de leer la palma se pide un gesto al azar. Una foto impresa o en pantalla no puede hacerlo.
+   No detiene un video preparado ni una mano falsa articulada; por eso el dinero lo autoriza el banco. */
+const GESTOS = [{ id:'uno', txt:'Ahora levanta solo el índice', dedos:[1, 0, 0, 0] }, { id:'dos', txt:'Ahora haz la V: índice y medio', dedos:[1, 1, 0, 0] }];
+const GESTO_MS = 10000, GESTO_CUADROS = 3, GESTO_HUECO = 8;
+const elegirGesto = () => GESTOS[rand(1)[0] % GESTOS.length];
+/* 1 = dedo extendido, 0 = doblado, -1 = no es claro. Compara punta y nudillo medio contra la muñeca. */
+function dedosDe(L, W, H) {
+  const p = L.map(q => [q.x * W, q.y * H]);
+  return [[6, 8], [10, 12], [14, 16], [18, 20]].map(([medio, punta]) => { const k = d2(p[0], p[punta]) / d2(p[0], p[medio]); return k > 1.12 ? 1 : k < 0.98 ? 0 : -1; });
+}
+function crearPrueba(gesto, ahora) {
+  let bien = 0, hueco = 0, previa = null;
+  return { gesto, paso(r, W, H, t) {
+    if (t - ahora > GESTO_MS) return 'tarde';
+    if (!r.landmarks.length) return ++hueco > GESTO_HUECO ? 'perdida' : 'espera';      // si la mano sale del cuadro, se empieza de nuevo
+    const L = r.landmarks[0], m = [L[0].x, L[0].y], salto = previa && Math.hypot(m[0] - previa[0], m[1] - previa[1]) > 0.3;
+    hueco = 0; previa = m; if (salto) return 'perdida';                                 // otra mano en otro sitio
+    bien = dedosDe(L, W, H).every((d, i) => d === gesto.dedos[i]) ? bien + 1 : 0;
+    return bien >= GESTO_CUADROS ? 'viva' : 'espera';
+  } };
+}
+
 /* ¿De quién es esta palma? Compara contra las plantillas guardadas y no adivina si hay duda. */
 function reconocerPalma(vec) {
   const c = db.usuarios.filter(u => u.palma && u.palma.vec).map(u => ({ u, d:distPalma(vec, u.palma.vec) })).sort((a, b) => a.d - b.d);
@@ -553,7 +577,7 @@ function dibujarMano(cv, r, W, H, bien, sobreFoto) {
 }
 /* El detector de MediaPipe necesita WebGL aunque corra en CPU: sin él falla con un error poco claro */
 const msgPalma = (e, base) => /activeTexture|webgl|createShader|getContext/i.test((e && e.message) || String(e)) ? 'Este navegador no tiene WebGL activo y el detector de manos lo necesita. Prueba en otro navegador, o usa la palma simulada.' : base;
-async function palmaCamara(alVec) {
+async function palmaCamara(alVec, vida = false) {
   if (Cam.activo) return;
   camEstado('cargando', 'Cargando el detector de manos…');
   try { await Palma.cargar(); }
@@ -565,19 +589,30 @@ async function palmaCamara(alVec) {
   v.srcObject = Cam.stream; try { await v.play(); } catch (e) {}
   Cam.activo = true; camEstado('camara', MOTIVOS.inicio); camBarra(0);
   log('BIOMETRÍA', 'Cámara abierta. Se piden ' + MUESTRAS + ' cuadros seguidos con la palma abierta y quieta.');
-  const muestras = []; let previa = null, ultimo = 0;
+  const muestras = []; let previa = null, ultimo = 0, prueba = null, vec = null;
   const bucle = ts => {
     if (!Cam.activo) return;
     Cam.raf = requestAnimationFrame(bucle);
     if (ts - ultimo < 100 || v.readyState < 2 || !v.videoWidth) return;
     ultimo = ts;
     let r; try { r = Palma.lm.detect(v); } catch (e) { log('SISTEMA', 'Error del detector de palma: ' + ((e && e.message) || e)); cerrarCamara(); camEstado('err', msgPalma(e, 'No se pudo analizar la imagen de la cámara. Sube una foto de tu palma.')); return; }
-    const W = v.videoWidth, H = v.videoHeight, ev = Palma.evaluar(r, W, H, 'camara', previa);
+    const W = v.videoWidth, H = v.videoHeight;
+    if (prueba) {
+      const e = prueba.paso(r, W, H, ts); dibujarMano(ov, r, W, H, e !== 'espera');
+      if (e === 'viva') { log('BIOMETRÍA', `Prueba de vida superada (${prueba.gesto.id}).`); cerrarCamara(); alVec(vec, 'camara'); }
+      else if (e !== 'espera') { log('SEGURIDAD', 'Prueba de vida no superada: ' + e + '.'); prueba = null; vec = null; previa = null; muestras.length = 0; camBarra(0); camEstado('camara', 'No vimos el gesto. Muestra otra vez la palma abierta.'); }
+      return;
+    }
+    const ev = Palma.evaluar(r, W, H, 'camara', previa);
     dibujarMano(ov, r, W, H, ev.ok); if (ev.pos) previa = ev.pos;
     if (ev.ok) { muestras.push(ev.vec); camEstado('camara', 'Perfecto, no muevas la mano…'); }
     else { muestras.length = 0; camEstado('camara', MOTIVOS[ev.motivo]); }
     camBarra(muestras.length / MUESTRAS);
-    if (muestras.length >= MUESTRAS) { cerrarCamara(); alVec(HUESOS.map((_, i) => +mediana(muestras.map(m => m[i])).toFixed(4)), 'camara'); }
+    if (muestras.length >= MUESTRAS) {
+      vec = HUESOS.map((_, i) => +mediana(muestras.map(m => m[i])).toFixed(4));
+      if (!vida) { cerrarCamara(); return alVec(vec, 'camara'); }
+      prueba = crearPrueba(elegirGesto(), ts); camEstado('camara', prueba.gesto.txt);
+    }
   };
   Cam.raf = requestAnimationFrame(bucle);
 }
@@ -633,9 +668,9 @@ const Remoto = {
     try { this.token ? sessionStorage.setItem('tocaypaga.tk', this.token) : sessionStorage.removeItem('tocaypaga.tk'); } catch (e) {}
   },
   base() { return this.url.trim().replace(/\/+$/, ''); },
-  activo() { return !!this.info; },
-  real() { return !!this.info && this.info.modo === 'pey'; },
-  tope() { return this.info ? Math.min(MAX, Math.round(this.info.montoMaximo * 100)) : MAX; },
+  activo() { return !!this.info && (!this.info.requiereClave || !!this.token); },
+  real() { return this.activo() && this.info.modo === 'pey'; },
+  tope() { return this.activo() ? Math.min(MAX, Math.round(this.info.montoMaximo * 100)) : MAX; },
   async llamar(ruta, { metodo = 'GET', cuerpo, ms = 8000 } = {}) {
     const h = {}; if (cuerpo) h['Content-Type'] = 'application/json'; if (this.token) h.Authorization = 'Bearer ' + this.token;
     let r;
@@ -656,8 +691,10 @@ const Remoto = {
     this.buscando = false; return this.info;
   },
   crear(c, u) { return this.llamar('/api/cobros', { metodo:'POST', cuerpo:{ monto:c.monto / 100, concepto:c.concepto, celular:u.celular, folio:c.folio } }); },
+  crearQr(c) { return this.llamar('/api/qr', { metodo:'POST', ms:17000, cuerpo:{ monto:c.monto / 100, concepto:c.concepto, folio:c.folio } }); },
   /* Espera a que la persona apruebe en su banco. Consulta cada 2 s; tick() recibe los ms que faltan. */
   async esperar(envio, p, tick) {
+    const ruta = envio.qrId ? '/api/qr/' + encodeURIComponent(envio.qrId) : '/api/cobros/' + encodeURIComponent(envio.transactionId);
     let ultimo = 0, fallos = 0;
     for (;;) {
       if (p.abortar) return { estado:'ABANDONO' };
@@ -666,8 +703,8 @@ const Remoto = {
       tick(Math.max(0, resta));
       if (Date.now() - ultimo >= 2000) {
         ultimo = Date.now();
-        try { const r = await this.llamar('/api/cobros/' + encodeURIComponent(envio.transactionId), { ms:6000 }); fallos = 0; if (r.pagado) return { estado:'PAID', fechaPago:r.fechaPago }; }
-        catch (e) { if (e.estado === 401 || ++fallos >= 5) throw e; }
+        try { const r = await this.llamar(ruta, { ms:6000 }); fallos = 0; if (r.pagado) return { estado:'PAID', fechaPago:r.fechaPago, transactionId:r.transactionId }; }
+        catch (e) { if (e.estado === 401 || e.estado === 409 || ++fallos >= 5) throw e; }
       }
       await sleep(500);
     }
@@ -695,7 +732,7 @@ async function seedDB() {
 /* ---------- Estado de interfaz ---------- */
 const nuevoReg = () => ({ step:1, data:{ nombre:'', celular:'', bancoCodigo:'012', clabe:genClabe('012'), consent:false, pin:'', pin2:'', limite:'50000' },
                           clabeAuto:true, caps:0, huella:null, palma:null, palmaSim:false, error:'', busy:false, userId:null });
-const nuevoPay = () => ({ stage:'monto', monto:0, concepto:'', cobro:null, metodo:'huella', quien:null, error:'', busy:false, pasos:[], recibo:null, pin:'', pinTry:0, pend:null, opciones:null, palmaSim:false, fuente:null, remoto:false, envio:null, abortar:false });
+const nuevoPay = () => ({ stage:'monto', monto:0, concepto:'', cobro:null, metodo:'huella', quien:null, error:'', busy:false, pasos:[], recibo:null, pin:'', pinTry:0, pend:null, opciones:null, palmaSim:false, fuente:null, remoto:false, envio:null, abortar:false, qr:null });
 
 function log(tag, msg) {
   logs.unshift({ ts:Date.now(), tag, msg });
@@ -720,7 +757,7 @@ function vShell() {
     <div class="phone">
       <header class="top">
         <div class="brand"><span class="logo"><svg width="24" height="22" viewBox="0 0 100 92" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round">${huellaSVG().replace(/^<svg[^>]*>|<\/svg>$/g, '')}</svg></span>
-          <div><b>Toca y Paga</b><small>Pagos con huella o palma · CoDi</small></div></div>
+          <div><b>Toca y Paga</b><small>Tu palma te encuentra · CoDi</small></div></div>
         <div class="top-actions">
           <button class="icon-btn log-btn" data-act="log" aria-label="Ver registro técnico">${ic('term', 20)}</button>
           <button class="icon-btn" data-act="info" data-arg="1" aria-label="Cómo funciona por dentro">${ic('info', 20)}</button>
@@ -732,7 +769,7 @@ function vShell() {
     <aside class="log ${ui.logOpen ? 'open' : ''}" aria-label="Registro técnico">
       <header><b>Registro técnico</b><button class="icon-btn log-close" data-act="log" aria-label="Cerrar registro">${ic('x', 20)}</button></header>
       <ol id="logList" aria-live="off">${logHTML()}</ol>
-      <footer>Lo que ve el sistema en cada paso: biometría, firma, CoDi y SPEI. Los tiempos son simulados.</footer>
+      <footer>Lo que ve el sistema en cada paso: biometría, firma y CoDi. ${Remoto.real() ? 'Los cobros son reales.' : 'Sin cobros reales, los tiempos son simulados.'}</footer>
     </aside>
     ${ui.info ? vInfo() : ''}
   </div>`;
@@ -741,30 +778,30 @@ function vShell() {
 /* Con cobros reales no prometemos $0.00: la red CoDi no cobra por transacción, pero el proveedor (pey) puede cobrar por su servicio */
 const tileComision = t => Remoto.real() ? `<div class="tile"><small>${t}</small><b style="font-size:15px">Según tu plan</b></div>` : `<div class="tile"><small>${t}</small><b class="cero">$0.00</b></div>`;
 function vConexion() {
-  const a = Remoto.activo(), real = Remoto.real();
+  const a = Remoto.activo(), real = Remoto.real(), falta = !!Remoto.info && !a;
   const badge = Remoto.buscando ? '<span class="badge">Buscando…</span>' : a ? `<span class="badge ${real ? 'warn' : 'ok'}">${real ? 'Cobros reales (pey.mx)' : 'Servidor de prueba'}</span>` : '<span class="badge">Sin servidor</span>';
   return `<div class="card conex">
     <div class="top"><b>Conexión con CoDi</b>${badge}</div>
-    <small>${a ? (real ? 'Cada cobro llega como solicitud CoDi al celular de la persona, que lo aprueba en su banco. El dinero se mueve de verdad.' : 'Cada cobro pasa por el servidor, que simula la aprobación en el banco unos segundos después. No mueve dinero.') : 'Sin servidor, todo se simula en este navegador. Con el servidor (carpeta <b>server</b>) el cobro sale como solicitud CoDi por pey.mx. La API key vive solo en el servidor.'}</small>
+    <small>${falta ? 'Este servidor cobra solo con la clave de terminal. Sin ella, todo se simula en este navegador y no se mueve dinero.' : a ? (real ? 'Cada cobro llega como solicitud CoDi al celular de la persona, que lo aprueba en su banco. El dinero se mueve de verdad.' : 'Cada cobro pasa por el servidor, que simula la aprobación en el banco unos segundos después. No mueve dinero.') : 'Sin servidor, todo se simula en este navegador. Con el servidor (carpeta <b>server</b>) el cobro sale como solicitud CoDi por pey.mx. La API key vive solo en el servidor.'}</small>
     ${ui.srvAbierto ? `
     <div class="field"><label for="f-srv">Dirección del servidor</label><input id="f-srv" data-rem="url" value="${esc(Remoto.url)}" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="Vacío = este mismo sitio"></div>
     <div class="field"><label for="f-tk">Clave de terminal (si el servidor la pide)</label><input id="f-tk" data-rem="token" type="password" value="${esc(Remoto.token)}" autocomplete="off" placeholder="Solo dura mientras la pestaña esté abierta"></div>
     ${Remoto.error ? `<div class="alert" role="alert">${esc(Remoto.error)}</div>` : ''}
     <div class="row2"><button class="btn primary" data-act="srv-conectar" ${Remoto.buscando ? 'disabled' : ''}>Conectar</button>${a || Remoto.url ? '<button class="btn" data-act="srv-quitar">Desconectar</button>' : ''}</div>` :
-    `<button class="link" data-act="srv-panel">${a ? 'Cambiar conexión' : 'Conectar un servidor'}</button>`}
+    `<button class="link" data-act="srv-panel">${a ? 'Cambiar conexión' : falta ? 'Escribir la clave de terminal' : 'Conectar un servidor'}</button>`}
   </div>`;
 }
 
 function vInicio() {
-  const hoy = db.movs.filter(m => m.estado === 'ok' && new Date(m.ts).toDateString() === new Date().toDateString());
+  const hoy = db.movs.filter(m => m.estado === 'ok' && !(Remoto.real() && m.ejemplo) && new Date(m.ts).toDateString() === new Date().toDateString());
   const total = hoy.reduce((s, m) => s + m.monto, 0);
   return `
   <section class="hero">
-    <div><h1>Paga con tu huella o tu palma</h1><p>${Remoto.activo() ? 'Sin tarjeta. Tu huella o tu palma te identifican y apruebas el cobro CoDi en tu banco. Sin comisión por transacción CoDi.' : 'Sin tarjeta, sin celular y sin comisión. El cobro viaja por CoDi y llega al instante a la cuenta del comercio.'}</p></div>
+    <div><h1>Tu palma te encuentra, tu banco autoriza</h1><p>Cobros CoDi para tu clientela de siempre: sin escanear códigos y sin dictar el celular en la fila.</p></div>
     <div class="hero-art">${huellaSVG()}</div>
   </section>
   <div class="row2">
-    <button class="btn primary" data-act="tab" data-arg="registro">Registrar mi huella</button>
+    <button class="btn primary" data-act="tab" data-arg="registro">Registrar mi palma</button>
     <button class="btn" data-act="tab" data-arg="cobrar">Probar un cobro</button>
   </div>
   <div class="stats">
@@ -774,21 +811,21 @@ function vInicio() {
   </div>
   <div class="card conex">
     <div class="top"><b>Pruébalo en 1 minuto</b></div>
-    <ol class="mini"><li>En <b>Cobrar</b>, escribe un monto y toca Cobrar.</li><li>Mantén presionado el sensor: paga María, que ya viene registrada.</li><li>En <b>Registro</b>, crea tu perfil y registra tu <b>palma con la cámara</b> (o sube una foto). Luego paga con ella.</li></ol>
-    <small>Si tu equipo tiene lector de huella, la huella es real (WebAuthn). El ícono de arriba a la derecha abre el Registro técnico con cada paso.</small>
+    <ol class="mini">${Remoto.real() ? '<li>En <b>Registro</b>, escribe tu celular y registra tu <b>palma con la cámara</b>.</li><li>En <b>Cobrar</b>, escribe 0.01, muestra tu palma y haz el gesto que te pida.</li><li>Aprueba el cobro en la app de tu banco. Sin registro, usa el <b>QR CoDi</b>.</li>' : '<li>En <b>Cobrar</b>, escribe un monto y toca Cobrar.</li><li>Mantén presionado el sensor: paga María, que ya viene registrada.</li><li>En <b>Registro</b>, crea tu perfil y registra tu <b>palma con la cámara</b>. Luego paga con ella.</li>'}</ol>
+    <small>El Registro técnico muestra cada paso por dentro.</small>
   </div>
   ${vConexion()}
   <h2>Así funciona</h2>
   <ol class="pasos">
-    <li><div><b>Te registras una vez</b><span>Dos minutos con tu huella o tu palma y tu CLABE. Sin tarjetas.</span></div></li>
-    <li><div><b>El comercio captura el monto</b><span>Se crea un cobro CoDi con folio y vigencia de 2 minutos.</span></div></li>
-    <li><div><b>Tocas el sensor y listo</b><span>Tu biometría firma ese monto exacto y el dinero se liquida por SPEI.</span></div></li>
+    <li><div><b>Te registras una vez</b><span>Nombre, celular y palma. Sin tarjetas ni datos de tu banco.</span></div></li>
+    <li><div><b>El comercio captura el monto</b><span>Se crea un cobro CoDi con folio. Tienes 2 minutos para identificarte.</span></div></li>
+    <li><div><b>Muestras la palma y apruebas</b><span>El cobro CoDi llega a tu celular y lo apruebas en la app de tu banco. Sin registro, pagas con un QR CoDi.</span></div></li>
   </ol>
   <h2>Cuidamos tu dinero y tus datos</h2>
   <ul class="seg-list">
-    <li>${ic('shield', 20)}<span>Tu huella no sale de tu dispositivo. Solo guardamos una llave pública.</span></li>
-    <li>${ic('lock', 20)}<span>La firma incluye el monto, el folio y la cuenta destino. Nadie puede cambiarlos.</span></li>
-    <li>${ic('bolt', 20)}<span>Arriba de tu límite también se pide un PIN. Puedes borrar tu registro cuando quieras.</span></li>
+    <li>${ic('shield', 20)}<span>La imagen de tu palma no se guarda ni sale del equipo. Solo quedan 26 medidas.</span></li>
+    <li>${ic('lock', 20)}<span>La palma solo te identifica. Nadie puede cobrarte sin que lo apruebes en tu banco.</span></li>
+    <li>${ic('bolt', 20)}<span>Puedes borrar tu registro cuando quieras.</span></li>
   </ul>
   <button class="link" data-act="info" data-arg="1">Ver cómo funciona por dentro</button>
   <p class="note">${Remoto.real() ? 'Prototipo de hackatón conectado a cobros reales: el dinero se mueve de verdad. Pruébalo con montos de centavos.' : Remoto.activo() ? 'Prototipo de hackatón. El servidor de prueba no mueve dinero: simula la aprobación en el banco.' : 'Prototipo de hackatón. Las cuentas, saldos y pagos son ficticios y no hay conexión con CoDi ni con ningún banco.'}</p>`;
@@ -800,10 +837,13 @@ function vModo() {
   const real = ui.modo === 'real';
   return `<div style="display:flex;justify-content:center;flex:none"><button class="chip ${real ? 'on' : ''}" data-act="modo" aria-label="Cambiar sensor">Sensor: ${real ? 'real del dispositivo' : 'simulado'} · cambiar</button></div>`;
 }
+/* Con cobros reales el registro son dos pasos: datos y palma en vivo. El dinero lo autoriza el banco, así que no hay PIN, límite ni huella. */
+const regCorto = () => Remoto.real();
 function vRegistro() {
   const r = ui.reg;
   if (r.step === 5) return vRegListo();
-  const stepper = `<div class="stepper" aria-label="Pasos del registro">${PASOS_REG.map((n, i) => `<div class="${i + 1 < r.step ? 'done' : ''} ${i + 1 === r.step ? 'now' : ''}" ${i + 1 === r.step ? 'aria-current="step"' : ''}>${i + 1}. ${n}</div>`).join('')}</div>`;
+  const corto = regCorto(), pasos = corto ? ['Datos', 'Palma'] : PASOS_REG, ahora = corto && r.step === 3 ? 2 : r.step;
+  const stepper = `<div class="stepper" aria-label="Pasos del registro">${pasos.map((n, i) => `<div class="${i + 1 < ahora ? 'done' : ''} ${i + 1 === ahora ? 'now' : ''}" ${i + 1 === ahora ? 'aria-current="step"' : ''}>${i + 1}. ${n}</div>`).join('')}</div>`;
   const body = [null, vRegDatos, vRegHuella, vRegPalma, vRegPin][r.step]();
   const lista = r.step === 1 ? vPersonas() : '';
   return stepper + body + lista;
@@ -815,10 +855,7 @@ function vRegDatos() {
     ${r.error ? `<div class="alert" role="alert">${esc(r.error)}</div>` : ''}
     <div class="field"><label for="f-nombre">Nombre completo</label><input id="f-nombre" data-f="nombre" value="${esc(d.nombre)}" autocomplete="name" maxlength="60" placeholder="Ej. Ana López Ruiz"></div>
     <div class="field"><label for="f-celular">Celular a 10 dígitos</label><input id="f-celular" data-f="celular" value="${esc(d.celular)}" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="55 1234 5678"></div>
-    <div class="field"><label for="f-banco">Banco</label><select id="f-banco" data-f="bancoCodigo">${BANCOS.map(([c, n]) => `<option value="${c}" ${d.bancoCodigo === c ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-    <div class="field"><label for="f-clabe">CLABE de 18 dígitos</label><input id="f-clabe" data-f="clabe" value="${esc(d.clabe)}" inputmode="numeric" maxlength="18" autocomplete="off">
-      <span class="help">Es una CLABE de prueba con dígito verificador válido. <button class="link" data-act="clabe" style="display:inline;padding:0">Generar otra</button></span></div>
-    <label class="check"><input type="checkbox" id="f-consent" data-f="consent" ${d.consent ? 'checked' : ''}><span>Autorizo usar mi huella o palma solo para aprobar pagos CoDi. Entiendo que puedo borrar mi registro cuando quiera.</span></label>
+    <label class="check"><input type="checkbox" id="f-consent" data-f="consent" ${d.consent ? 'checked' : ''}><span>Autorizo usar mi ${regCorto() ? 'palma y mi celular solo para recibir cobros CoDi' : 'huella o palma solo para aprobar pagos CoDi'}. Entiendo que puedo borrar mi registro cuando quiera.</span></label>
     <button class="btn primary block lg" data-act="reg-next">Continuar</button>
   </div>`;
 }
@@ -844,12 +881,12 @@ function scannerHTML() {
   return `<div class="cam" id="cam" data-state="reposo">
       <video id="vid" playsinline muted></video><canvas id="ov"></canvas>
       <div class="guia" aria-hidden="true">${palmaSVG()}</div><div class="cam-barra" id="camBarra"></div>
-      <div class="cam-msg" id="camMsg" role="status" aria-live="polite">Abre la palma frente a la cámara o sube una foto.</div></div>
-    <div class="row2"><button class="btn primary" data-act="pal-cam">${ic('palm', 20)}Usar cámara</button><button class="btn" data-act="pal-foto">${ic('up', 20)}Subir foto</button></div>
+      <div class="cam-msg" id="camMsg" role="status" aria-live="polite">${Remoto.real() ? 'Abre la palma frente a la cámara.' : 'Abre la palma frente a la cámara o sube una foto.'}</div></div>
+    <div class="row2"><button class="btn primary" data-act="pal-cam">${ic('palm', 20)}Usar cámara</button><button class="btn" data-act="pal-foto" ${Remoto.real() ? 'hidden' : ''}>${ic('up', 20)}Subir foto</button></div>
     <input type="file" id="pal-file" accept="image/*" hidden>`;
 }
 function vRegPalma() {
-  const r = ui.reg, listo = !!r.palma, sim = r.palmaSim && !listo;
+  const r = ui.reg, listo = !!r.palma, corto = regCorto(), sim = r.palmaSim && !listo && !corto;
   let zona;
   if (listo) {
     const v = r.palma.vec;
@@ -859,15 +896,15 @@ function vRegPalma() {
     zona = sensorHTML({ estado:'idle', icono:'palma', etiqueta:'Sensor de palma', tipo:'hold' }) +
       `<p class="instr" id="hint" aria-live="polite"><b>Mantén tu palma sobre el sensor</b>Sensor simulado para la demo.</p><div class="ctr"><button class="link" data-act="pal-real">Mejor usar la cámara o una foto</button></div>`;
   } else {
-    zona = scannerHTML() + `<div class="ctr"><button class="link" data-act="pal-sim">Usar palma simulada (demo)</button></div>
+    zona = scannerHTML() + `${regCorto() ? '' : '<div class="ctr"><button class="link" data-act="pal-sim">Usar palma simulada (demo)</button></div>'}
       <p class="note">Un detector de manos corre en tu navegador y mide tus dedos y tu palma. La foto no sale de tu equipo ni se guarda. Un lector de venas sería más seguro: esto es para el prototipo.</p>`;
   }
   return `<div class="stack">
-    <h2>Registra tu palma <span class="badge warn">Opcional</span></h2>
+    <h2>Registra tu palma${corto ? '' : ' <span class="badge warn">Opcional</span>'}</h2>
     ${zona}
     ${r.error ? `<div class="alert" role="alert">${esc(r.error)}</div>` : ''}
     <div class="row2"><button class="btn" data-act="reg-back">Atrás</button>
-      <button class="btn primary" data-act="reg-next">${listo ? 'Continuar' : 'Omitir'}</button></div>
+      <button class="btn primary" data-act="reg-next" ${corto && !listo ? 'disabled' : ''}>${corto ? 'Terminar registro' : listo ? 'Continuar' : 'Omitir'}</button></div>
   </div>`;
 }
 function vRegPin() {
@@ -890,13 +927,13 @@ function vRegPin() {
 function vRegListo() {
   const u = db.usuarios.find(x => x.id === ui.reg.userId) || db.usuarios[db.usuarios.length - 1];
   return `<div class="stack">
-    <div class="exito"><div class="big">${ic('check', 46)}</div><h2>Listo, ${esc(u.nombre.split(' ')[0])}</h2><small>Ya puedes pagar tocando el sensor.</small></div>
+    <div class="exito"><div class="big">${ic('check', 46)}</div><h2>Listo, ${esc(u.nombre.split(' ')[0])}</h2><small>${regCorto() ? 'La próxima vez solo muestra tu palma.' : 'Ya puedes pagar tocando el sensor.'}</small></div>
     <div class="tarjeta">
       <div class="t-n">${esc(u.nombre)}</div>
-      <div class="t-r"><div>${nombreBanco(u.bancoCodigo)}<br>CLABE •••• ${u.clabe.slice(-4)}</div>
+      <div class="t-r"><div>Cobros CoDi<br>Celular •••• ${u.celular.slice(-4)}</div>
         <div style="text-align:right;display:flex;flex-direction:column;gap:6px;align-items:flex-end">${u.huella ? '<span class="badge">Huella</span>' : ''}${u.palma ? '<span class="badge">Palma</span>' : ''}</div></div>
     </div>
-    <p class="hint">Saldo de prueba: <b>${money(u.saldo)}</b> · Sin PIN hasta <b>${money(u.limite)}</b></p>
+    ${regCorto() ? '' : `<p class="hint">Saldo de prueba: <b>${money(u.saldo)}</b>${u.pin ? ` · Sin PIN hasta <b>${money(u.limite)}</b>` : ''}</p>`}
     <button class="btn primary block lg" data-act="probar" data-arg="${u.id}">Probar un cobro</button>
     <button class="btn block" data-act="reg-nuevo">Registrar a otra persona</button>
   </div>`;
@@ -906,7 +943,7 @@ function vPersonas() {
   return `<div class="stack"><h2>Personas registradas</h2>${db.usuarios.map(u => {
     const conf = ui.confirmDel === u.id;
     return `<div class="persona"><span class="avatar" style="background:${tono(u.nombre)}">${esc(inicial(u.nombre))}</span>
-      <div><b>${esc(u.nombre)}</b><small>${nombreBanco(u.bancoCodigo)} · ${money(u.saldo)}</small>
+      <div><b>${esc(u.nombre)}</b><small>Celular •••• ${u.celular.slice(-4)}${regCorto() ? '' : ' · ' + money(u.saldo)}</small>
         <div class="tags">${u.huella ? `<span class="badge ok">Huella${u.huella.real ? ' real' : ''}</span>` : ''}${u.palma ? `<span class="badge ok">Palma${u.palma.vec ? ' (' + (u.palma.tipo === 'camara' ? 'cámara' : 'foto') + ')' : ''}</span>` : ''}${u.ejemplo ? '<span class="badge">Ejemplo</span>' : ''}</div></div>
       <button class="btn ${conf ? 'danger' : ''} del" data-act="borrar" data-arg="${u.id}" aria-label="Borrar registro de ${esc(u.nombre)}">${conf ? 'Confirmar' : ic('trash', 18)}</button></div>`;
   }).join('')}<small>Borrar elimina la huella, la palma y los datos de esa persona (derechos ARCO).</small></div>`;
@@ -921,36 +958,39 @@ function sensorHTML({ estado = 'idle', icono = 'huella', etiqueta = 'Sensor', ti
 }
 
 /* ----- Cobrar ----- */
+const nombreComercio = () => Remoto.real() ? 'Toca y Paga (cuenta de prueba de Pey)' : db.comercio.nombre;
 function vCobrar() {
   const p = ui.pay;
-  return ({ monto:vCobroMonto, esperando:vEsperando, pin:vPin, procesando:vProcesando, ok:vOk, error:vFalla })[p.stage]();
+  return ({ monto:vCobroMonto, esperando:vEsperando, pin:vPin, qr:vQr, procesando:vProcesando, ok:vOk, error:vFalla })[p.stage]();
 }
 function vCobroMonto() {
   const p = ui.pay, n = db.usuarios.filter(u => u.huella || u.palma).length;
   const keys = ['1','2','3','4','5','6','7','8','9','00','0','del'];
   return `
-  <div class="card comercio"><div><small>Cobras como</small><b>${esc(db.comercio.nombre)}</b></div><div class="com-r">${Remoto.activo() ? `<small>Conexión</small><span class="badge ${Remoto.real() ? 'warn' : 'ok'}">${Remoto.real() ? 'Cobros reales' : 'Servidor de prueba'}</span>` : '<small>Comisión CoDi</small><b class="cero">$0.00</b>'}</div></div>
-  ${Remoto.real() ? '<p class="note">Cobros reales: la persona recibirá una solicitud CoDi en su celular y el dinero se mueve de verdad. Usa montos de centavos para probar.</p>' : ''}
+  <div class="card comercio"><div><small>Cobras como</small><b>${esc(nombreComercio())}</b></div><div class="com-r">${Remoto.activo() ? `<small>Conexión</small><span class="badge ${Remoto.real() ? 'warn' : 'ok'}">${Remoto.real() ? 'Cobros reales' : 'Servidor de prueba'}</span>` : '<small>Comisión CoDi</small><b class="cero">$0.00</b>'}</div></div>
+  ${Remoto.real() ? '<p class="note">Cobros reales: la persona recibirá una solicitud CoDi en su celular y el dinero se mueve de verdad y llega a la cuenta de prueba publicada por Pey (no se devuelve). Usa montos de centavos.</p>' : ''}
+  ${Remoto.info && !Remoto.activo() ? '<p class="note">Demo simulada: no se mueve dinero. Para cobrar de verdad escribe la clave de terminal en Inicio → Conexión con CoDi.</p>' : ''}
   <div class="monto-wrap" aria-live="polite"><div class="monto" id="monto">${money(p.monto)}</div><small>Máximo ${money(Remoto.tope())} por cobro ${Remoto.activo() ? 'según el servidor' : 'en esta demo'}</small></div>
   <div class="field"><label for="f-concepto">Concepto</label>
     <input id="f-concepto" data-pay="concepto" value="${esc(p.concepto)}" maxlength="40" placeholder="Ej. Tacos al pastor" autocomplete="off">
     <div class="chips">${['Tacos', 'Café', 'Tortillas', 'Refresco', 'Taxi'].map(c => `<button class="chip" data-act="concepto" data-arg="${c}">${c}</button>`).join('')}</div></div>
   <div class="keypad" role="group" aria-label="Teclado de monto">${keys.map(k => `<button class="key" data-act="key" data-arg="${k}" aria-label="${k === 'del' ? 'Borrar' : k}">${k === 'del' ? ic('del', 24) : k}</button>`).join('')}</div>
   <button class="btn primary block lg" id="btnCobrar" data-act="cobrar-go" ${p.monto <= 0 || !n ? 'disabled' : ''}>${p.monto > 0 ? 'Cobrar ' + money(p.monto) : 'Escribe un monto'}</button>
-  ${!n ? '<p class="hint">Aún nadie registró huella o palma. Ve a Registro.</p>' : ''}`;
+  <button class="btn block" id="btnQr" data-act="qr-go" ${p.monto <= 0 ? 'disabled' : ''}>Sin registro: cobrar con QR CoDi</button>
+  ${!n ? '<p class="hint">Aún nadie registró su palma. Cobra con QR o ve a Registro.</p>' : ''}`;
 }
 function vEsperando() {
   const p = ui.pay, c = p.cobro, esPalma = p.metodo === 'palma', real = p.metodo === 'huella' && ui.modo === 'real';
-  const pv = palmaVec(), camara = esPalma && !p.palmaSim, el = elegibles(p.metodo);
+  const pv = palmaVec(), camara = esPalma && !p.palmaSim, el = elegibles(p.metodo), cobroReal = Remoto.real();
   const nh = elegibles('huella').length, np = elegibles('palma').length + pv.length;
   let zona;
   if (camara) {
-    if (p.opciones) zona = `<div class="card stack ctr"><b>¿Quién eres?</b><small>Tu palma se parece a más de una registrada. Elige tu nombre para confirmar.</small>
-      <div class="chips" style="justify-content:center">${p.opciones.map(o => `<button class="chip" data-act="pal-elige" data-arg="${o.id}">${esc(o.nombre.split(' ')[0])} · ${o.sim}%</button>`).join('')}</div></div>`;
-    else if (!pv.length) zona = `<div class="card ctr stack"><b>Nadie ha registrado su palma con cámara o foto</b><small>Hazlo en la pestaña Registro, o usa la palma simulada.</small></div>`;
+    if (p.opciones) zona = `<div class="card stack ctr"><b>${p.opciones.length > 1 ? '¿Quién eres?' : '¿Eres tú?'}</b><small>${p.opciones.length > 1 ? 'Tu palma se parece a más de una registrada. Elige tu nombre para confirmar.' : 'Confirma y el cobro llega a tu celular. Tu banco autoriza.'}</small>
+      <div class="chips" style="justify-content:center">${p.opciones.map(o => `<button class="chip" data-act="pal-elige" data-arg="${o.id}">${p.opciones.length > 1 ? '' : 'Sí, soy '}${esc(o.nombre.split(' ')[0])} · ${cobroReal ? '•••• ' + esc(String((db.usuarios.find(x => x.id === o.id) || {}).celular || '').slice(-4)) : o.sim + '%'}</button>`).join('')}</div><button class="link" data-act="pal-no">No soy yo</button></div>`;
+    else if (!pv.length) zona = `<div class="card ctr stack"><b>Nadie ha registrado su palma con cámara o foto</b><small>${cobroReal ? 'Para un cobro real, registra tu palma con la cámara en la pestaña Registro.' : 'Hazlo en la pestaña Registro, o usa la palma simulada.'}</small></div>`;
     else zona = scannerHTML() + (p.error ? `<div class="alert" role="alert">${esc(p.error)}</div>` : '') +
-      `<p class="hint">Normalmente se usa la cámara en vivo. Subir foto es solo para la demo.</p>`;
-    zona += el.length ? `<div class="ctr"><button class="link" data-act="pal-sim">Usar palma simulada (demo)</button></div>` : '';
+      (cobroReal ? '<p class="hint">Cámara en vivo: después de leer tu palma te pedimos un gesto al azar para saber que no es una foto.</p>' : '<p class="hint">Normalmente se usa la cámara en vivo. Subir foto es solo para la demo.</p>');
+    zona += el.length && !cobroReal ? `<div class="ctr"><button class="link" data-act="pal-sim">Usar palma simulada (demo)</button></div>` : '';
   } else if (!el.length) {
     zona = `<div class="card ctr stack"><b>${p.metodo === 'huella' ? (ui.modo === 'real' ? 'Nadie tiene huella real en este dispositivo' : 'Nadie tiene huella simulada') : 'Nadie tiene palma simulada'}</b>
       <small>${p.metodo === 'huella' && ui.modo === 'real' ? 'Registra tu huella real en Registro o cambia al sensor simulado.' : 'Registra a alguien en la pestaña Registro.'}</small>
@@ -965,7 +1005,7 @@ function vEsperando() {
   return `
   <div class="cobro-head"><div><small>${esc(c.concepto)}</small><div class="monto sm">${money(c.monto)}</div></div>
     <div class="cobro-meta"><span class="folio">${c.folio}</span><span>Vence en <b id="cuenta" style="color:var(--ink)">2:00</b></span></div></div>
-  <div class="seg2" role="group" aria-label="Forma de pago">
+  <div class="seg2" role="group" aria-label="Forma de pago" ${cobroReal ? 'hidden' : ''}>
     <button data-act="metodo" data-arg="huella" aria-pressed="${p.metodo === 'huella'}" ${nh || ui.modo === 'real' ? '' : 'disabled'}>${ic('finger', 20)}Huella</button>
     <button data-act="metodo" data-arg="palma" aria-pressed="${p.metodo === 'palma'}" ${np ? '' : 'disabled'}>${ic('palm', 20)}Palma</button></div>
   ${esPalma ? '' : vModo()}
@@ -1001,16 +1041,28 @@ function vOk() {
     <div class="r"><span>Pagó</span><span>${esc(r.pagador)}</span></div>
     <div class="r"><span>Cobró</span><span>${esc(r.comercio)}</span></div>
     <div class="r"><span>Concepto</span><span>${esc(r.concepto)}</span></div>
-    <div class="r"><span>Método</span><span>${r.metodo === 'palma' ? 'Palma' : 'Huella'} (${r.fuente === 'camara' ? 'cámara' : r.fuente === 'foto' ? 'foto' : r.real ? 'dispositivo' : 'simulada'})</span></div>
+    <div class="r"><span>Método</span><span>${r.metodo === 'qr' ? 'QR CoDi' + (r.modoRemoto === 'pey' ? '' : ' (simulado)') : (r.metodo === 'palma' ? 'Palma' : 'Huella') + ` (${r.fuente === 'camara' ? 'cámara' : r.fuente === 'foto' ? 'foto' : r.real ? 'dispositivo' : 'simulada'})`}</span></div>
     <div class="r"><span>${r.remoto ? 'Folio del cobro' : 'Folio CoDi'}</span><span class="mono">${r.folio}</span></div>
-    <div class="r"><span>${r.remoto ? 'Id de CoDi' : 'Clave de rastreo'}</span><span class="mono">${r.claveRastreo}</span></div>
+    <div class="r"><span>${r.metodo === 'qr' ? 'Transacción' : r.remoto ? 'Id de CoDi' : 'Clave de rastreo'}</span><span class="mono">${r.claveRastreo}</span></div>
     <div class="r"><span>Fecha</span><span>${fmtFecha(r.ts)}</span></div>
     ${r.remoto ? `<div class="r"><span>Procesó</span><span>${r.modoRemoto === 'pey' ? 'pey.mx (cobro real)' : 'Servidor de prueba'}</span></div>` : '<div class="r"><span>Comisión</span><span class="cero">$0.00</span></div>'}
   </div>
+  ${r.metodo === 'qr' ? `<div class="card ctr stack"><b>La próxima vez, paga con la palma</b><small>Regístrate una vez y el cobro te llega al celular, sin escanear.</small><button class="btn block" data-act="qr-registro">Registrar mi palma</button></div>` : `
   <details class="tec"><summary>Detalles técnicos</summary><ul>
     ${Object.entries(r.checks).map(([k, v]) => `<li class="${v ? 'si' : 'no'}">${ic(v ? 'check' : 'x', 16)}<span style="color:var(--ink)">${lbl[k]}</span></li>`).join('')}
-    <li style="color:var(--ink-2)"><span class="mono" style="font-family:var(--font-mono);overflow-wrap:anywhere">desafío ${r.desafio.slice(0, 24)}… · credencial ${r.credId.slice(0, 12)}… · contador ${r.contador}</span></li></ul></details>
+    <li style="color:var(--ink-2)"><span class="mono" style="font-family:var(--font-mono);overflow-wrap:anywhere">desafío ${r.desafio.slice(0, 24)}… · credencial ${r.credId.slice(0, 12)}… · contador ${r.contador}</span></li></ul></details>`}
   <div class="row2"><button class="btn" data-act="copiar">Copiar comprobante</button><button class="btn primary" data-act="nuevo">Nuevo cobro</button></div>`;
+}
+/* Cobro con QR: lo paga quien todavía no registró su palma */
+const qrDemo = () => `<div class="qr-demo" role="img" aria-label="Espacio del QR. En la demo simulada no se genera un QR real.">${ic('palm', 56)}<b>QR de demostración</b><small>Aquí aparece el QR CoDi que genera Pey.</small></div>`;
+function vQr() {
+  const p = ui.pay, q = p.qr, real = q && q.modo === 'pey';
+  return `<div class="ctr stack"><small>${esc(p.cobro.concepto)}</small><div class="monto">${money(p.cobro.monto)}</div></div>
+  ${!q ? '<div class="card ctr stack" aria-live="polite"><b>Creando el QR…</b><small>Un momento.</small></div>' : `
+  <div class="card ctr stack">${q.imagen ? `<img class="qr-img" alt="Código QR CoDi para pagar ${money(p.cobro.monto)}" src="data:image/png;base64,${q.imagen}">` : qrDemo()}
+    <b>${real ? 'Escanéalo con la app de tu banco' : 'Simulación: se paga solo en unos segundos'}</b>
+    <small>${real ? 'Usa otro celular y busca la opción CoDi en tu app. ' : ''}Vence en <b id="espera" style="color:var(--ink)">${mmss(q.expira - Date.now())}</b></small></div>`}
+  <button class="btn ghost block" data-act="${q ? 'dejar' : 'cancelar'}">${q ? 'Dejar de esperar' : 'Cancelar cobro'}</button>`;
 }
 function vFalla() {
   const e = ui.pay.fallo;
@@ -1030,8 +1082,8 @@ function vMovs() {
     ${tileComision("Comisión")}
   </div>
   <div class="card"><small>Con una terminal que cobra 3% de comisión (supuesto ilustrativo), hoy habrías pagado</small><div class="monto sm" style="margin-top:2px">${money(ahorro)}</div></div>
-  <h2>Movimientos de ${esc(db.comercio.nombre)}</h2>
-  ${db.movs.length ? `<ul class="movs">${db.movs.map(m => `<li class="mov ${m.estado}"><span class="mv-ic">${ic(m.metodo === 'palma' ? 'palm' : 'finger', 20)}</span>
+  <h2>Movimientos de ${esc(nombreComercio())}</h2>
+  ${db.movs.length ? `<ul class="movs">${db.movs.map(m => `<li class="mov ${m.estado}"><span class="mv-ic">${ic(m.metodo === 'huella' ? 'finger' : 'palm', 20)}</span>
     <div class="mv-t"><b>${esc(m.concepto)}</b><small>${esc(m.usuarioNombre)} · ${fmtHora(m.ts)}${m.ejemplo ? ' · ejemplo' : ''}</small>${m.estado !== 'ok' ? `<small class="${m.estado === 'fallido' ? 'err' : ''}">${esc(m.motivo)}</small>` : ''}</div>
     <div class="mv-m ${m.estado === 'sin-confirmar' ? 'sinconf' : m.estado}">${m.estado === 'ok' ? money(m.monto) : m.estado === 'sin-confirmar' ? 'Sin confirmar' : 'Rechazado'}</div></li>`).join('')}</ul>` : '<p class="hint">Todavía no hay cobros.</p>'}
   <button class="btn ${ui.confirmReset ? 'danger' : ''} block" data-act="reset">${ui.confirmReset ? 'Confirmar: borrar todo y reiniciar' : 'Reiniciar demo'}</button>`;
@@ -1042,15 +1094,15 @@ function vInfo() {
   return `<div class="modal"><div class="backdrop" data-act="info" data-arg="0"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="infoT">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h2 id="infoT">Cómo funciona por dentro</h2><button class="icon-btn" id="infoX" data-act="info" data-arg="0" aria-label="Cerrar">${ic('x', 20)}</button></div>
     <ol>
-      <li><b>1. Registro</b>Tu dispositivo crea un par de llaves. La privada se queda en su chip seguro y solo se abre con tu huella. Al sistema llega la pública (WebAuthn / FIDO2).</li>
-      <li><b>2. Cobro</b>El comercio captura monto y concepto. Se crea una solicitud CoDi con folio, un número de un solo uso y vigencia de 2 minutos.</li>
-      <li><b>3. Pago</b>Al tocar el sensor, el dispositivo firma un resumen del cobro: monto, concepto, folio y cuenta destino. Si alguien cambia el monto, la firma ya no sirve.</li>
-      <li><b>4. Liquidación</b>Con la firma válida se envía la orden por CoDi y se liquida por SPEI, sin comisión por transacción.</li>
-      <li><b>5. Límites</b>Hasta el límite que elijas basta tu huella o palma. Arriba se pide también tu PIN, y tres errores cancelan el cobro.</li>
-      <li><b>6. Con servidor</b>Si conectas el servidor, el paso 4 cambia: la persona se identifica con su huella o palma, el servidor pide el cobro a CoDi por pey.mx y ella lo aprueba en la app de su banco. La biometría no sustituye esa aprobación.</li>
+      <li><b>1. Registro</b>La cámara mide tu mano: 26 proporciones, sin guardar la imagen. Quedan en este navegador junto con tu celular. La huella es una opción extra de la demo simulada.</li>
+      <li><b>2. Cobro</b>El comercio captura monto y concepto. Se crea una solicitud CoDi con folio, un número de un solo uso. Hay 2 minutos para identificarse; la solicitud CoDi enviada al banco vence en 6.</li>
+      <li><b>3. Pago</b>Muestras la palma y haces un gesto al azar. El navegador firma un resumen del cobro con una llave de software; esa firma es de demostración y el servidor no la verifica.</li>
+      <li><b>4. Liquidación</b>En la demo sin clave, el envío y la liquidación son simulados.</li>
+      <li><b>5. Límites</b>En la demo simulada, arriba del límite que elijas se pide también tu PIN. En cobros reales no hay PIN: autoriza tu banco.</li>
+      <li><b>6. Cobro real</b>Con la clave de terminal, la persona se identifica con su palma, el servidor pide el cobro a CoDi por pey.mx y ella lo aprueba en la app de su banco. La biometría no sustituye esa aprobación. Quien no está registrado paga con un QR CoDi.</li>
       <li><b>7. Tus datos</b>No se guarda ninguna imagen de tu huella ni de tu palma, solo llaves y medidas. Puedes borrar tu registro en cualquier momento.</li>
     </ol>
-    <div class="cols"><div class="card"><h3>Real en este prototipo</h3><ul><li>Biometría del dispositivo con WebAuthn, cuando el navegador lo permite</li><li>Palma por cámara o foto: detector de manos en tu navegador, sin enviar la imagen</li><li>Firma del monto y su verificación</li><li>PIN con PBKDF2, límites y vigencia</li><li>Anti repetición y contador</li></ul></div>
+    <div class="cols"><div class="card"><h3>Real en este prototipo</h3><ul><li>Biometría del dispositivo con WebAuthn, cuando el navegador lo permite</li><li>Palma por cámara: detector de manos en tu navegador, sin enviar la imagen, con un gesto al azar contra fotos fijas</li><li>Firma del monto y su verificación</li><li>PIN con PBKDF2, límites y vigencia</li><li>Anti repetición y contador</li></ul></div>
     <div class="card"><h3>Simulado</h3><ul><li>CoDi, SPEI, bancos y saldos (salvo con el servidor conectado a pey.mx)</li><li>Lectores de venas de palma</li><li>La huella, si eliges el sensor simulado</li></ul></div></div>
   </div></div>`;
 }
@@ -1137,18 +1189,25 @@ function validarDatos(d) {
   if (db.usuarios.some(u => u.celular === digits(d.celular))) return 'Ya hay una persona registrada con ese celular.';
   return '';
 }
+function altaUsuario(pin, limite) {
+  const r = ui.reg, d = r.data;
+  const u = { id:uid(), nombre:d.nombre.trim(), celular:digits(d.celular), bancoCodigo:d.bancoCodigo, clabe:d.clabe, saldo:300000, limite, pin, huella:r.huella, palma:r.palma, creado:Date.now() };
+  db.usuarios.push(u); persist(); r.userId = u.id; r.step = 5;
+  log('SISTEMA', `Alta de ${u.nombre}: ${[u.huella && 'huella', u.palma && 'palma'].filter(Boolean).join(' y ')}.${pin ? ` PIN guardado con PBKDF2. Límite sin PIN ${money(u.limite)}.` : ''}`);
+}
 async function regNext() {
   const r = ui.reg, d = r.data; r.error = '';
-  if (r.step === 1) { const e = validarDatos(d); if (e) { r.error = e; return render(); } r.step = 2; r.caps = 0; }
+  if (r.step === 1) { const e = validarDatos(d); if (e) { r.error = e; return render(); } r.step = regCorto() ? 3 : 2; r.caps = 0; }
   else if (r.step === 2) { r.step = 3; }
+  else if (r.step === 3 && regCorto()) {
+    if (!r.palma || !r.palma.vec) { r.error = 'Registra tu palma con la cámara para continuar.'; return render(); }
+    altaUsuario(null, MAX);
+  }
   else if (r.step === 3) { if (!r.huella && !r.palma) { r.error = 'Registra al menos la huella o la palma para continuar.'; return render(); } r.step = 4; }
   else if (r.step === 4) {
     if (!/^\d{4}$/.test(d.pin)) { r.error = 'El PIN debe tener 4 dígitos.'; return render(); }
     if (d.pin !== d.pin2) { r.error = 'Los PIN no coinciden.'; return render(); }
-    const u = { id:uid(), nombre:d.nombre.trim(), celular:digits(d.celular), bancoCodigo:d.bancoCodigo, clabe:d.clabe, saldo:300000, limite:Number(d.limite),
-                pin:await hashPin(d.pin), huella:r.huella, palma:r.palma, creado:Date.now() };
-    db.usuarios.push(u); persist(); r.userId = u.id; r.step = 5;
-    log('SISTEMA', `Alta de ${u.nombre}: ${[u.huella && 'huella', u.palma && 'palma'].filter(Boolean).join(' y ')}. PIN guardado con PBKDF2. Límite sin PIN ${money(u.limite)}.`);
+    altaUsuario(await hashPin(d.pin), Number(d.limite));
   }
   render();
 }
@@ -1159,9 +1218,10 @@ const palmaVec = () => db.usuarios.filter(u => u.palma && u.palma.vec);
 function iniciarCobro() {
   const p = ui.pay; if (p.monto <= 0) return;
   p.cobro = CoDi.crearCobro({ monto:p.monto, concepto:(p.concepto || '').trim() || 'Compra' });
-  p.metodo = elegibles('huella').length || ui.modo === 'real' ? 'huella' : 'palma'; p.palmaSim = !palmaVec().length; p.opciones = null; p.fuente = null;
+  p.metodo = elegibles('palma').length || palmaVec().length ? 'palma' : 'huella'; p.palmaSim = !palmaVec().length; p.opciones = null; p.fuente = null;
+  if (Remoto.real()) { p.metodo = 'palma'; p.palmaSim = false; }
   elegirQuien(); p.stage = 'esperando'; p.error = ''; p.pin = ''; p.pinTry = 0;
-  log('CODI', `Cobro ${p.cobro.folio} por ${money(p.monto)} (${p.cobro.concepto}).${Remoto.real() ? '' : ' Comisión $0.00.'} Vence en 2 minutos.`);
+  log('CODI', `Cobro ${p.cobro.folio} por ${money(p.monto)} (${p.cobro.concepto}).${Remoto.real() ? '' : ' Comisión $0.00.'} Tienes 2 minutos para identificarte.`);
   cuentaRegresiva(); render();
 }
 function elegirQuien() {
@@ -1213,7 +1273,7 @@ async function terminarAutorizacion(res, desafio) {
   p.pend = { ...res, desafio:hex(desafio) };
   if (!res.ok) { p.busy = false; throw new Error('La firma no se pudo validar. Intenta de nuevo.'); }
   p.busy = false;
-  if (p.cobro.monto > res.usuario.limite) {
+  if (!Remoto.real() && res.usuario.pin && p.cobro.monto > res.usuario.limite) {
     p.stage = 'pin'; p.pin = ''; p.pinTry = 0; p.error = '';
     log('SEGURIDAD', `El monto ${money(p.cobro.monto)} supera el límite sin PIN (${money(res.usuario.limite)}). Se pide PIN.`);
     render();
@@ -1237,6 +1297,9 @@ async function palmaPago(vec, origen) {
   if (rec.estado === 'ambiguo') {
     p.opciones = rec.opciones.map(x => ({ id:x.u.id, nombre:x.u.nombre, sim:simPalma(x.d), d:x.d })); p.fuente = origen;
     log('SEGURIDAD', 'La palma se parece a varias personas registradas: se pide confirmar quién es.'); return render();
+  }
+  if (Remoto.real()) {
+    p.opciones = [{ id:rec.mejor.u.id, nombre:rec.mejor.u.nombre, sim:simPalma(rec.mejor.d), d:rec.mejor.d }]; p.fuente = origen; return render();
   }
   await autorizarPalma(rec.mejor.u, rec.mejor.d, origen);
 }
@@ -1292,8 +1355,35 @@ async function procesarRemoto() {
   p.pasos[3].s = 'ok'; render(); await sleep(350);
   const ts = Date.now();
   db.movs.unshift({ ...base, ts, estado:'ok', claveRastreo:envio.codiId, transactionId:envio.transactionId, comision:null }); persist();
-  p.recibo = { monto:c.monto, concepto:c.concepto, pagador:u.nombre, comercio:db.comercio.nombre, metodo:p.metodo, real:res.real, fuente:p.fuente, folio:c.folio, claveRastreo:envio.codiId, ts, checks:res.checks, desafio:res.desafio, credId:res.credId, contador:res.contador, remoto:true, modoRemoto:Remoto.info && Remoto.info.modo };
+  p.recibo = { monto:c.monto, concepto:c.concepto, pagador:u.nombre, comercio:nombreComercio(), metodo:p.metodo, real:res.real, fuente:p.fuente, folio:c.folio, claveRastreo:envio.codiId, ts, checks:res.checks, desafio:res.desafio, credId:res.credId, contador:res.contador, remoto:true, modoRemoto:Remoto.info && Remoto.info.modo };
   log('CODI', `Pago aprobado en el banco. Id de CoDi ${envio.codiId}, transacción ${envio.transactionId}${r.fechaPago ? ', pagada ' + r.fechaPago : ''}.`);
+  p.stage = 'ok'; p.busy = false; navigator.vibrate && navigator.vibrate([40, 40, 80]); render();
+}
+
+/* QR CoDi para quien no está registrado. Con servidor lo crea pey (POST /codi/qr); sin servidor, se simula. */
+async function cobrarQr() {
+  const p = ui.pay; if (p.monto <= 0 || p.busy) return;
+  const c = p.cobro = CoDi.crearCobro({ monto:p.monto, concepto:(p.concepto || '').trim() || 'Compra' }), remoto = Remoto.activo(), vigente = () => ui.pay === p;
+  p.metodo = 'qr'; p.remoto = remoto; p.abortar = false; p.qr = null; p.busy = true; p.stage = 'qr'; render();
+  const base = { folio:c.folio, monto:c.monto, concepto:c.concepto, metodo:'qr', usuarioId:null, usuarioNombre:'Pago con QR', remoto };
+  const terminar = (estado, f, motivo) => { db.movs.unshift({ ...base, ts:Date.now(), estado, motivo }); persist(); if (vigente()) { fallar({ folio:c.folio, reintentar:false, ...f }); render(); } };
+  let q;
+  try { q = remoto ? await Remoto.crearQr(c) : { qrId:c.folio, imagen:null, expira:Date.now() + 360000, modo:'local' }; }
+  catch (e) { log('CODI', `No se pudo crear el QR: ${e.mensaje || e.codigo}`); return terminar('fallido', { titulo:'No se pudo crear el QR', texto:e.mensaje || 'Ocurrió un error al contactar al servidor.' }, e.mensaje || 'Error del servidor'); }
+  log('CODI', `QR CoDi creado (${q.modo === 'pey' ? 'pey.mx' : 'simulado'}). Id ${q.qrId}.`);
+  if (!vigente()) return; p.qr = q; render();
+  let r;
+  if (remoto) {
+    try { r = await Remoto.esperar(q, p, ms => { const el = vigente() && $('#espera'); if (el) el.textContent = mmss(ms); }); }
+    catch (e) { return terminar('sin-confirmar', { titulo:'No pudimos confirmar el pago', texto:`${e.mensaje || 'Se perdió la conexión.'} Revisa el QR ${q.qrId} antes de cobrar otra vez.`, nota:'Puede que el dinero sí se haya movido.' }, 'Sin confirmar'); }
+  } else { for (let i = 0; i < 8 && !p.abortar; i++) await sleep(500); r = { estado:p.abortar ? 'ABANDONO' : 'PAID' }; if (!vigente()) return; }
+  if (r.estado === 'ABANDONO') return terminar('sin-confirmar', { titulo:'Dejaste de esperar', texto:'El QR sigue vigente hasta que venza. Si alguien lo paga, el cobro se hará.', nota:remoto && q.modo === 'pey' ? 'Revisa el estado antes de volver a cobrar.' : 'No se movió dinero.' }, 'Se dejó de esperar');
+  if (r.estado === 'VENCIDO') return terminar('fallido', { titulo:'El QR venció', texto:'Nadie lo pagó a tiempo. Crea un cobro nuevo para volver a intentar.' }, 'Venció sin pagarse');
+  const ts = Date.now(), id = r.transactionId || q.qrId;
+  db.movs.unshift({ ...base, ts, estado:'ok', claveRastreo:id, comision:null }); if (!remoto) db.comercio.saldo += c.monto; persist();
+  log('CODI', `QR pagado. Transacción ${id}.`);
+  if (!vigente()) return;
+  p.recibo = { monto:c.monto, concepto:c.concepto, pagador:'Cliente sin registro', comercio:nombreComercio(), metodo:'qr', folio:c.folio, claveRastreo:id, ts, remoto, modoRemoto:q.modo };
   p.stage = 'ok'; p.busy = false; navigator.vibrate && navigator.vibrate([40, 40, 80]); render();
 }
 
@@ -1344,6 +1434,7 @@ function actualizarMonto() {
   const p = ui.pay, m = $('#monto'), b = $('#btnCobrar'), n = db.usuarios.filter(u => u.huella || u.palma).length;
   if (m) m.textContent = money(p.monto);
   if (b) { b.textContent = p.monto > 0 ? 'Cobrar ' + money(p.monto) : 'Escribe un monto'; b.disabled = p.monto <= 0 || !n; }
+  const q = $('#btnQr'); if (q) q.disabled = p.monto <= 0;
 }
 function comprobante() {
   const r = ui.pay.recibo;
@@ -1361,13 +1452,15 @@ function act(a, arg) {
     case 'modo-sim': ui.modo = 'sim'; r.error = ''; p.error = ''; if (ui.tab === 'cobrar' && p.stage === 'esperando') { p.metodo = elegibles('huella').length ? 'huella' : 'palma'; elegirQuien(); } render(); break;
     case 'clabe': r.data.clabe = genClabe(r.data.bancoCodigo); r.clabeAuto = true; render(); break;
     case 'reg-next': regNext(); break;
-    case 'reg-back': r.step = Math.max(1, r.step - 1); r.error = ''; r.caps = 0; render(); break;
+    case 'reg-back': r.step = regCorto() ? 1 : Math.max(1, r.step - 1); r.error = ''; r.caps = 0; render(); break;
     case 'reg-nuevo': ui.reg = nuevoReg(); render(); break;
     case 'probar': p.quien = arg; ui.tab = 'cobrar'; render(); break;
     case 'borrar': if (ui.confirmDel === arg) { const u = db.usuarios.find(x => x.id === arg); db.usuarios = db.usuarios.filter(x => x.id !== arg); persist(); ui.confirmDel = null; log('SEGURIDAD', `Se borraron la huella, la palma y los datos de ${u.nombre} (derechos ARCO).`); } else ui.confirmDel = arg; render(); break;
     case 'concepto': p.concepto = arg; { const i = $('#f-concepto'); if (i) i.value = arg; } break;
-    case 'key': { let v = p.monto; if (arg === 'del') v = Math.floor(v / 10); else v = v * (arg === '00' ? 100 : 10) + (arg === '00' ? 0 : Number(arg)); if (v <= Remoto.tope()) p.monto = v; actualizarMonto(); break; }
-    case 'cobrar-go': iniciarCobro(); break;
+    case 'key': { let v = p.monto; if (arg === 'del') v = Math.floor(v / 10); else v = v * (arg === '00' ? 100 : 10) + (arg === '00' ? 0 : Number(arg)); if (v <= Remoto.tope()) p.monto = v; else toast('Máximo ' + money(Remoto.tope()) + ' por cobro'); actualizarMonto(); break; }
+    case 'cobrar-go': iniciarCobro(); if (Remoto.real() && p.stage === 'esperando' && palmaVec().length) palmaCamara(palmaPago, true); break;
+    case 'qr-go': cobrarQr(); break;
+    case 'qr-registro': resetPay(); ui.reg = nuevoReg(); ui.tab = 'registro'; render(); break;
     case 'metodo': p.metodo = arg; p.error = ''; p.opciones = null; elegirQuien(); render(); break;
     case 'quien': p.quien = arg; render(); break;
     case 'pin-key': pinTecla(arg); break;
@@ -1375,10 +1468,11 @@ function act(a, arg) {
     case 'nuevo': resetPay(); render(); break;
     case 'reintentar': p.stage = 'esperando'; render(); break;
     case 'copiar': try { navigator.clipboard.writeText(comprobante()).then(() => toast('Comprobante copiado'), () => toast('No se pudo copiar')); } catch (e) { toast('No se pudo copiar'); } break;
-    case 'pal-cam': palmaCamara(ui.tab === 'registro' ? regPalmaVec : palmaPago); break;
+    case 'pal-cam': if (ui.tab === 'registro') palmaCamara(regPalmaVec); else palmaCamara(palmaPago, true); break;
     case 'pal-foto': { const f = $('#pal-file'); if (f) f.click(); break; }
     case 'pal-sim': if (ui.tab === 'registro') r.palmaSim = true; else { p.palmaSim = true; p.opciones = null; p.error = ''; elegirQuien(); } render(); break;
     case 'pal-real': if (ui.tab === 'registro') r.palmaSim = false; else { p.palmaSim = false; p.error = ''; } render(); break;
+    case 'pal-no': p.opciones = null; p.error = ''; render(); break;
     case 'pal-elige': { const o = (p.opciones || []).find(x => x.id === arg), u = o && db.usuarios.find(x => x.id === arg); if (u) { log('SEGURIDAD', `${u.nombre} confirmó su identidad en pantalla.`); autorizarPalma(u, o.d, p.fuente); } break; }
     case 'srv-panel': ui.srvAbierto = !ui.srvAbierto; render(); break;
     case 'srv-conectar': conectarServidor(); break;
@@ -1429,7 +1523,7 @@ async function init() {
   if (!db || db.v !== 1) { db = await seedDB(); persist(); }
   let framed = false; try { framed = window.self !== window.top; } catch (e) { framed = true; }
   const realOk = await realDisponible();
-  ui = { tab:'inicio', modo:realOk && !framed ? 'real' : 'sim', realOk, framed, info:false, logOpen:false, confirmDel:null, confirmReset:false, reg:nuevoReg(), pay:nuevoPay() };
+  ui = { tab:'inicio', modo:'sim', realOk, framed, info:false, logOpen:false, confirmDel:null, confirmReset:false, reg:nuevoReg(), pay:nuevoPay() };
   log('SISTEMA', `Demo lista. Sensor de huella: ${ui.modo === 'real' ? 'real del dispositivo (WebAuthn)' : 'simulado' + (framed ? ' (la página está dentro de un marco)' : !realOk ? ' (este equipo no reporta lector biométrico)' : '')}.`);
   app.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b && !b.disabled) act(b.dataset.act, b.dataset.arg); });
   app.addEventListener('input', alEscribir); app.addEventListener('change', alEscribir);

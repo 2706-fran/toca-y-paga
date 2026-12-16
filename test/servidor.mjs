@@ -73,7 +73,7 @@ try { configurar({ PEY_API_KEY: 'k' }); ok(false, 'modo real sin TERMINAL_TOKEN 
       if (errores.length) return mandar(400, { message: 'esquema inválido: ' + errores.join(', ') });
       llamadas.pn.push(b); return mandar(200, { transactionId: '01HXTESTULID0000000000TX01', codiId: '12345678901234567890' });
     }
-    if (req.method === 'GET' && req.url === '/transaction/01HXTESTULID0000000000TX01') { llamadas.tx++; return mandar(200, { id: '01HXTESTULID0000000000TX01', status: llamadas.tx >= 3 ? 'PAID' : 'PENDING', amount: 45.5, datePaid: llamadas.tx >= 3 ? 1790000000 : undefined }); }
+    if (req.method === 'GET' && req.url === '/transaction/01HXTESTULID0000000000TX01') { llamadas.tx++; return mandar(200, { id: '01HXTESTULID0000000000TX01', status: llamadas.tx >= 3 ? 'PAID' : 'PENDING', amount: 0.01, datePaid: llamadas.tx >= 3 ? 1790000000 : undefined }); }
     mandar(404, { message: 'no existe' });
   });
   const pp = await escuchar(peyFalso);
@@ -106,6 +106,43 @@ try { configurar({ PEY_API_KEY: 'k' }); ok(false, 'modo real sin TERMINAL_TOKEN 
   r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento, cab: { 'webhook-id': 'msg_3', 'webhook-timestamp': String(Math.floor(Date.now() / 1000)), 'webhook-signature': otro.sign('msg_3', new Date(), evento) } }); ok(r.s === 401, 'secreto equivocado: 401');
   r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento, cab: firmar(evento, 'msg_4', new Date(Date.now() - 3600e3)) }); ok(r.s === 401, 'marca de tiempo de hace 1 hora: 401');
   r = await pedir(p, '/api/webhooks/pey', { metodo: 'POST', cuerpo: evento }); ok(r.s === 401, 'sin firma: 401');
+  srv.close(); peyFalso.close();
+}
+/* ============ 4) QR CoDi ============ */
+{
+  const srv = crearServidor(configurar({ MOCK_PAGO_MS: '200' })); const p = await escuchar(srv);
+  let r = await pedir(p, '/api/qr', { metodo: 'POST', cuerpo: { monto: 20, concepto: 'Café', folio: 'CD-1' } }); ok(r.s === 200 && r.j.qrId && r.j.imagen === null, 'QR simulado: no inventa una imagen de QR');
+  const id = r.j.qrId; r = await pedir(p, '/api/qr/' + id); ok(r.j.pagado === false, 'QR simulado empieza sin pagar');
+  await sleep(300); r = await pedir(p, '/api/qr/' + id); ok(r.j.pagado === true, 'QR simulado queda pagado');
+  r = await pedir(p, '/api/qr/NOEXISTE99'); ok(r.s === 404, 'QR inexistente = 404');
+  r = await pedir(p, '/api/qr', { metodo: 'POST', cuerpo: { monto: 0 } }); ok(r.s === 400, 'QR con monto 0 = 400');
+  srv.close();
+}
+{
+  let items = null, enviado = null, pnMonto = 5, png = 'data:image/png;base64,iVBORw0KGgo=';
+  const peyFalso = http.createServer(async (req, res) => {
+    const cuerpo = await new Promise(r => { let t = ''; req.on('data', c => t += c); req.on('end', () => r(t)); });
+    const mandar = (c, o) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.method === 'POST' && req.url === '/codi/qr') { enviado = JSON.parse(cuerpo); return mandar(201, { id: 'QR1234567890', qrString: '{}', qrImage: png }); }
+    if (req.url === '/transaction/codi/qr/QR1234567890') return items ? mandar(200, { items, nextToken: null }) : mandar(404, { message: 'no' });
+    if (req.method === 'POST' && req.url === '/codi/pn') return mandar(200, { transactionId: 'PNMONTO0001', codiId: '1' });
+    if (req.url === '/transaction/PNMONTO0001') return mandar(200, { id: 'PNMONTO0001', status: 'PAID', amount: pnMonto, datePaid: 1 });
+    mandar(404, {});
+  });
+  const pp = await escuchar(peyFalso), A = { Authorization: 'Bearer tk' };
+  const srv = crearServidor(configurar({ PEY_API_KEY: 'k', PEY_API_URL: `http://127.0.0.1:${pp}`, TERMINAL_TOKEN: 'tk', RENDER: 'true' })); const p = await escuchar(srv);
+  let r = await pedir(p, '/api/qr', { metodo: 'POST', cuerpo: { monto: 1, folio: 'CD-77' } }); ok(r.s === 401, 'QR real sin clave de terminal: 401');
+  r = await pedir(p, '/api/qr', { metodo: 'POST', cuerpo: { monto: 1, concepto: 'Café', folio: 'CD-77' }, cab: A });
+  ok(r.s === 200 && r.j.imagen === 'iVBORw0KGgo=' && enviado.amount === 1 && enviado.expiration === 360 && enviado.generateImage === true && enviado.numRef === '77', 'QR real: pide la imagen a pey con monto, vigencia y referencia');
+  r = await pedir(p, '/api/qr/QR1234567890', { cab: A }); ok(r.s === 200 && !r.j.pagado, 'QR real sin transacciones: pendiente');
+  items = [{ id: 'T1', status: 'PENDING', amount: 1 }, { id: 'T2', status: 'PAID', amount: 0.5 }]; r = await pedir(p, '/api/qr/QR1234567890', { cab: A }); ok(!r.j.pagado, 'QR real: otro monto no cuenta como pagado');
+  items = [{ id: 'T3', status: 'PAID', amount: 1, datePaid: 9 }]; r = await pedir(p, '/api/qr/QR1234567890', { cab: A }); ok(r.j.pagado && r.j.transactionId === 'T3', 'QR real: pagado con la transacción correcta');
+  await pedir(p, '/api/qr', { metodo: 'POST', cuerpo: { monto: 1 }, cab: A }); items = [{ id: 'T4', status: 'PAID', amount: 1.2, amountBreakdown: { base: 1, fee: 0.2 }, datePaid: 9 }];
+  r = await pedir(p, '/api/qr/QR1234567890', { cab: A }); ok(r.j.pagado && r.j.transactionId === 'T4', 'una comisión al pagador no rompe la confirmación');
+  png = '<script>'; r = await pedir(p, '/api/qr', { metodo: 'POST', cuerpo: { monto: 1 }, cab: A }); ok(r.s === 502, 'QR real: rechaza una imagen que no es base64');
+  await pedir(p, '/api/cobros', { metodo: 'POST', cuerpo: { ...bueno, monto: 1 }, cab: A }); r = await pedir(p, '/api/cobros/PNMONTO0001', { cab: A }); ok(r.s === 409, 'push pagado con otro monto: no se da por bueno');
+  let u; for (let i = 0; i < 125; i++) u = await pedir(p, '/api/estado', { cab: { 'x-forwarded-for': '10.0.0.1' } });
+  const otro = await pedir(p, '/api/estado', { cab: { 'x-forwarded-for': '10.0.0.2' } }); ok(u.s === 429 && otro.s === 200, 'en Render el límite es por visitante, no compartido');
   srv.close(); peyFalso.close();
 }
 console.log(fallos ? `\n${fallos} FALLAS` : '\nTodo en orden'); process.exit(fallos ? 1 : 0);
