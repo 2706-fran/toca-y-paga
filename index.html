@@ -218,6 +218,21 @@ details.tec .ic{margin-top:1px}
 details.tec .si{color:var(--ok)}
 details.tec .no{color:var(--err)}
 
+/* ---------- Cámara de palma ---------- */
+.cam{position:relative;aspect-ratio:4/3;border-radius:20px;overflow:hidden;background:var(--surface-2);border:2px solid var(--line);display:grid;place-items:center;color:var(--primary)}
+.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);display:none}
+.cam[data-state="camara"] video,.cam[data-state="camara"] canvas,.cam[data-state="foto"] canvas{display:block}
+.cam[data-state="foto"] canvas{transform:none}
+.cam .guia{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
+.cam .guia svg{width:44%;height:auto;opacity:.2}
+.cam[data-state="camara"] .guia svg{color:#fff;opacity:.25}
+.cam[data-state="foto"] .guia{display:none}
+.cam-msg{position:absolute;left:10px;right:10px;bottom:12px;padding:8px 12px;border-radius:12px;background:rgba(15,27,51,.84);color:#fff;font-weight:600;font-size:14px;text-align:center}
+.cam-barra{position:absolute;left:0;bottom:0;height:6px;width:0;background:var(--accent);transition:width .12s}
+.cam[data-state="err"]{border-color:var(--err)}
+.cam[data-state="cargando"] .guia svg{animation:pulso2 1.2s ease-in-out infinite alternate}
+@keyframes pulso2{from{opacity:.12}to{opacity:.35}}
+
 /* ---------- Movimientos ---------- */
 .movs{list-style:none;padding:0;display:flex;flex-direction:column;gap:8px}
 .mov{display:grid;grid-template-columns:40px 1fr auto;gap:12px;align-items:center;padding:11px 12px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
@@ -332,7 +347,8 @@ const IC = {
   back:'<path d="M15 6l-6 6 6 6"/>',
   del:'<path d="M20 5H9l-6 7 6 7h11a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1zM15 9l-4 6M11 9l4 6"/>',
   lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
-  alert:'<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>'
+  alert:'<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
+  up:'<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>'
 };
 const ic = (n, s = 22) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]}</svg>`;
 
@@ -457,7 +473,116 @@ async function autorizarSim(usuario, metodo, challenge) {
   return { usuario, checks, ok:Object.values(checks).every(Boolean), contador, credId:m.credId, real:false };
 }
 
-/* ---------- 4. CoDi y SPEI simulados ---------- */
+/* --- Palma por cámara o foto: detector de manos (MediaPipe) que corre dentro del navegador ---
+   Nada se envía a un servidor: la imagen se lee, se miden los dedos y la palma, y solo se guardan esas medidas. */
+const CONEXIONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const HUESOS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,9],[9,10],[10,11],[11,12],[0,13],[13,14],[14,15],[15,16],[0,17],[17,18],[18,19],[19,20],[5,9],[9,13],[13,17],[5,17],[1,17],[2,5]];
+const MUESTRAS = 10, UMBRAL_PALMA = 0.035, MARGEN_PALMA = 0.008;   // ajustables: ver README
+const MOTIVOS = { inicio:'Abre la palma frente a la cámara.', 'sin-mano':'No veo tu mano. Muéstrala con los dedos abiertos.', cortada:'Muestra la mano completa dentro del cuadro.',
+                  cerrada:'Abre bien todos los dedos.', lejos:'Acerca un poco la mano.', movimiento:'Mantén la mano quieta.' };
+const d2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const mediana = v => { const o = [...v].sort((a, b) => a - b), m = o.length >> 1; return o.length % 2 ? o[m] : (o[m - 1] + o[m]) / 2; };
+const distPalma = (a, b) => a.reduce((t, x, i) => t + Math.abs(x - b[i]) / ((x + b[i]) / 2), 0) / a.length;
+const simPalma = d => Math.max(0, Math.round(100 * (1 - d / 0.12)));
+
+const Palma = {
+  base:new URL('vendor/mediapipe/', location.href).href, lm:null, cargando:null,
+  cargar() {
+    if (this.lm) return Promise.resolve(this.lm);
+    if (!this.cargando) this.cargando = (async () => {
+      const mod = await import(this.base + 'vision_bundle.mjs');
+      const fs = await mod.FilesetResolver.forVisionTasks(this.base + 'wasm');
+      this.lm = await mod.HandLandmarker.createFromOptions(fs, { baseOptions:{ modelAssetPath:this.base + 'hand_landmarker.task', delegate:'CPU' }, runningMode:'IMAGE', numHands:1 });
+      return this.lm;
+    })().catch(e => { this.cargando = null; throw e; });
+    return this.cargando;
+  },
+  /* Revisa la calidad y mide la mano. En cámara exige mano grande y quieta; en foto basta con mano abierta y completa. */
+  evaluar(r, W, H, fuente, previa) {
+    if (!r.landmarks.length) return { ok:false, motivo:'sin-mano' };
+    const L = r.landmarks[0], p = L.map(q => [q.x * W, q.y * H]), xs = L.map(q => q.x), ys = L.map(q => q.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    if (x0 < 0.015 || y0 < 0.015 || x1 > 0.985 || y1 > 0.985) return { ok:false, motivo:'cortada' };
+    const pos = [L[0].x, L[0].y, L[12].x, L[12].y];
+    if ([[5, 8, 1.45], [9, 12, 1.65], [13, 16, 1.55], [17, 20, 1.5]].some(([m, t, min]) => d2(p[0], p[t]) / d2(p[0], p[m]) < min)) return { ok:false, motivo:'cerrada', pos };
+    if (fuente === 'camara') {
+      if (Math.max(y1 - y0, (x1 - x0) * W / H) < 0.45) return { ok:false, motivo:'lejos', pos };
+      if (previa && Math.hypot(pos[0] - previa[0], pos[1] - previa[1]) + Math.hypot(pos[2] - previa[2], pos[3] - previa[3]) > 0.08) return { ok:false, motivo:'movimiento', pos };
+    }
+    const escala = (d2(p[0], p[9]) + d2(p[5], p[17])) / 2;
+    return { ok:true, pos, vec:HUESOS.map(([i, j]) => +(d2(p[i], p[j]) / escala).toFixed(4)) };
+  }
+};
+
+/* ¿De quién es esta palma? Compara contra las plantillas guardadas y no adivina si hay duda. */
+function reconocerPalma(vec) {
+  const c = db.usuarios.filter(u => u.palma && u.palma.vec).map(u => ({ u, d:distPalma(vec, u.palma.vec) })).sort((a, b) => a.d - b.d);
+  if (c.length) log('BIOMETRÍA', 'Distancias de la palma: ' + c.map(x => `${x.u.nombre.split(' ')[0]} ${x.d.toFixed(3)}`).join(' · ') + ` (umbral ${UMBRAL_PALMA}).`);
+  if (!c.length || c[0].d > UMBRAL_PALMA) return { estado:'no', mejor:c[0] || null };
+  const cerca = c.filter(x => x.d <= UMBRAL_PALMA && x.d - c[0].d < MARGEN_PALMA);
+  return cerca.length === 1 ? { estado:'ok', mejor:c[0] } : { estado:'ambiguo', opciones:cerca };
+}
+
+/* Cámara y foto: controlan los elementos de #cam sin volver a pintar toda la pantalla */
+const Cam = { stream:null, raf:0, activo:false };
+function cerrarCamara() { Cam.activo = false; cancelAnimationFrame(Cam.raf); if (Cam.stream) Cam.stream.getTracks().forEach(t => t.stop()); Cam.stream = null; }
+function camEstado(est, msg) { const c = $('#cam'); if (c) c.dataset.state = est; const m = $('#camMsg'); if (m && msg != null) m.textContent = msg; }
+function camBarra(f) { const b = $('#camBarra'); if (b) b.style.width = Math.round(f * 100) + '%'; }
+function dibujarMano(cv, r, W, H, bien, sobreFoto) {
+  const g = cv.getContext('2d');
+  if (!sobreFoto) { cv.width = W; cv.height = H; g.clearRect(0, 0, W, H); }
+  if (!r.landmarks.length) return;
+  const p = r.landmarks[0].map(q => [q.x * W, q.y * H]), k = Math.max(W, H) / 320;
+  g.lineWidth = 2.2 * k; g.lineCap = 'round'; g.strokeStyle = bien ? '#2fd07a' : '#f2a516';
+  g.beginPath(); for (const [a, b] of CONEXIONES) { g.moveTo(p[a][0], p[a][1]); g.lineTo(p[b][0], p[b][1]); } g.stroke();
+  g.fillStyle = '#fff'; for (const [x, y] of p) { g.beginPath(); g.arc(x, y, 2.6 * k, 0, 7); g.fill(); }
+}
+async function palmaCamara(alVec) {
+  if (Cam.activo) return;
+  camEstado('cargando', 'Cargando el detector de manos…');
+  try { await Palma.cargar(); }
+  catch (e) { camEstado('err', 'No se pudo cargar el detector de manos. Abre la página desde un servidor (localhost o HTTPS), no como archivo.'); log('SISTEMA', 'Detector de palma no disponible: ' + ((e && e.message) || e)); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return camEstado('err', 'Este navegador no permite usar la cámara. Sube una foto de tu palma.');
+  try { Cam.stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user', width:{ ideal:640 }, height:{ ideal:480 } }, audio:false }); }
+  catch (e) { return camEstado('err', e && e.name === 'NotAllowedError' ? 'No hay permiso para usar la cámara. Revisa los permisos del navegador o sube una foto.' : 'No se encontró una cámara. Sube una foto de tu palma.'); }
+  const v = $('#vid'), ov = $('#ov'); if (!v || !ov) return cerrarCamara();
+  v.srcObject = Cam.stream; try { await v.play(); } catch (e) {}
+  Cam.activo = true; camEstado('camara', MOTIVOS.inicio); camBarra(0);
+  log('BIOMETRÍA', 'Cámara abierta. Se piden ' + MUESTRAS + ' cuadros seguidos con la palma abierta y quieta.');
+  const muestras = []; let previa = null, ultimo = 0;
+  const bucle = ts => {
+    if (!Cam.activo) return;
+    Cam.raf = requestAnimationFrame(bucle);
+    if (ts - ultimo < 100 || v.readyState < 2 || !v.videoWidth) return;
+    ultimo = ts;
+    let r; try { r = Palma.lm.detect(v); } catch (e) { return; }
+    const W = v.videoWidth, H = v.videoHeight, ev = Palma.evaluar(r, W, H, 'camara', previa);
+    dibujarMano(ov, r, W, H, ev.ok); if (ev.pos) previa = ev.pos;
+    if (ev.ok) { muestras.push(ev.vec); camEstado('camara', 'Perfecto, no muevas la mano…'); }
+    else { muestras.length = 0; camEstado('camara', MOTIVOS[ev.motivo]); }
+    camBarra(muestras.length / MUESTRAS);
+    if (muestras.length >= MUESTRAS) { cerrarCamara(); alVec(HUESOS.map((_, i) => +mediana(muestras.map(m => m[i])).toFixed(4)), 'camara'); }
+  };
+  Cam.raf = requestAnimationFrame(bucle);
+}
+async function palmaFoto(archivo, alVec) {
+  if (!archivo) return;
+  cerrarCamara(); camEstado('cargando', 'Leyendo la foto…');
+  try {
+    await Palma.cargar();
+    const bmp = await createImageBitmap(archivo), k = Math.min(1, 960 / Math.max(bmp.width, bmp.height));
+    const W = Math.round(bmp.width * k), H = Math.round(bmp.height * k), ov = $('#ov'); if (!ov) return;
+    ov.width = W; ov.height = H; ov.getContext('2d').drawImage(bmp, 0, 0, W, H);
+    const r = Palma.lm.detect(ov), ev = Palma.evaluar(r, W, H, 'foto');
+    camEstado('foto'); dibujarMano(ov, r, W, H, ev.ok, true);
+    if (!ev.ok) { camEstado('foto', 'Esta foto no sirve. ' + MOTIVOS[ev.motivo] + ' Prueba con otra.'); return; }
+    camEstado('foto', 'Palma leída.'); alVec(ev.vec, 'foto');
+  } catch (e) {
+    camEstado('err', 'No se pudo leer la foto o cargar el detector. Abre la página desde un servidor (localhost o HTTPS).'); log('SISTEMA', 'Error con la foto de palma: ' + ((e && e.message) || e));
+  }
+}
+
+/* ---------- 4. CoDi y SPEI simulados ----------
 /* Frontera de integración: en producción estas dos funciones llaman a la institución participante de CoDi. */
 const CoDi = {
   crearCobro({ monto, concepto }) {
@@ -497,8 +622,8 @@ async function seedDB() {
 
 /* ---------- Estado de interfaz ---------- */
 const nuevoReg = () => ({ step:1, data:{ nombre:'', celular:'', bancoCodigo:'012', clabe:genClabe('012'), consent:false, pin:'', pin2:'', limite:'50000' },
-                          clabeAuto:true, caps:0, huella:null, palma:null, error:'', busy:false, userId:null });
-const nuevoPay = () => ({ stage:'monto', monto:0, concepto:'', cobro:null, metodo:'huella', quien:null, error:'', busy:false, pasos:[], recibo:null, pin:'', pinTry:0, pend:null });
+                          clabeAuto:true, caps:0, huella:null, palma:null, palmaSim:false, error:'', busy:false, userId:null });
+const nuevoPay = () => ({ stage:'monto', monto:0, concepto:'', cobro:null, metodo:'huella', quien:null, error:'', busy:false, pasos:[], recibo:null, pin:'', pinTry:0, pend:null, opciones:null, palmaSim:false, fuente:null });
 
 function log(tag, msg) {
   logs.unshift({ ts:Date.now(), tag, msg });
@@ -620,13 +745,31 @@ function vRegHuella() {
       <button class="btn primary" data-act="reg-next">${listo ? 'Continuar' : 'Omitir'}</button></div>
   </div>`;
 }
+function scannerHTML() {
+  return `<div class="cam" id="cam" data-state="reposo">
+      <video id="vid" playsinline muted></video><canvas id="ov"></canvas>
+      <div class="guia" aria-hidden="true">${palmaSVG()}</div><div class="cam-barra" id="camBarra"></div>
+      <div class="cam-msg" id="camMsg" role="status" aria-live="polite">Abre la palma frente a la cámara o sube una foto.</div></div>
+    <div class="row2"><button class="btn primary" data-act="pal-cam">${ic('palm', 20)}Usar cámara</button><button class="btn" data-act="pal-foto">${ic('up', 20)}Subir foto</button></div>
+    <input type="file" id="pal-file" accept="image/*" hidden>`;
+}
 function vRegPalma() {
-  const r = ui.reg, listo = !!r.palma;
+  const r = ui.reg, listo = !!r.palma, sim = r.palmaSim && !listo;
+  let zona;
+  if (listo) {
+    const v = r.palma.vec;
+    zona = sensorHTML({ estado:'ok', icono:'check', etiqueta:'Palma registrada', tipo:'hold' }) +
+      `<p class="instr"><b>Palma registrada</b>${v ? `Guardamos ${v.length} medidas de tu mano (${r.palma.tipo === 'camara' ? 'cámara' : 'foto'}). La imagen no se guarda.` : 'Registrada con el sensor simulado.'}</p>`;
+  } else if (sim) {
+    zona = sensorHTML({ estado:'idle', icono:'palma', etiqueta:'Sensor de palma', tipo:'hold' }) +
+      `<p class="instr" id="hint" aria-live="polite"><b>Mantén tu palma sobre el sensor</b>Sensor simulado para la demo.</p><div class="ctr"><button class="link" data-act="pal-real">Mejor usar la cámara o una foto</button></div>`;
+  } else {
+    zona = scannerHTML() + `<div class="ctr"><button class="link" data-act="pal-sim">Usar palma simulada (demo)</button></div>
+      <p class="note">Un detector de manos corre en tu navegador y mide tus dedos y tu palma. La foto no sale de tu equipo ni se guarda. Un lector de venas sería más seguro: esto es para el prototipo.</p>`;
+  }
   return `<div class="stack">
     <h2>Registra tu palma <span class="badge warn">Opcional</span></h2>
-    ${sensorHTML({ estado:listo ? 'ok' : 'idle', icono:listo ? 'check' : 'palma', etiqueta:'Sensor de palma', tipo:'hold' })}
-    <p class="instr" id="hint" aria-live="polite">${listo ? '<b>Palma registrada</b>Ya puedes pagar con la mano abierta.' : '<b>Mantén tu palma sobre el sensor</b>Un lector de palma toma la forma de las venas, sin contacto.'}</p>
-    <p class="note">La palma se simula: un lector real necesita un sensor infrarrojo especial. El resto del flujo (firma, límites y liquidación) es igual.</p>
+    ${zona}
     ${r.error ? `<div class="alert" role="alert">${esc(r.error)}</div>` : ''}
     <div class="row2"><button class="btn" data-act="reg-back">Atrás</button>
       <button class="btn primary" data-act="reg-next">${listo ? 'Continuar' : 'Omitir'}</button></div>
@@ -669,7 +812,7 @@ function vPersonas() {
     const conf = ui.confirmDel === u.id;
     return `<div class="persona"><span class="avatar" style="background:${tono(u.nombre)}">${esc(inicial(u.nombre))}</span>
       <div><b>${esc(u.nombre)}</b><small>${nombreBanco(u.bancoCodigo)} · ${money(u.saldo)}</small>
-        <div class="tags">${u.huella ? `<span class="badge ok">Huella${u.huella.real ? ' real' : ''}</span>` : ''}${u.palma ? '<span class="badge ok">Palma</span>' : ''}${u.ejemplo ? '<span class="badge">Ejemplo</span>' : ''}</div></div>
+        <div class="tags">${u.huella ? `<span class="badge ok">Huella${u.huella.real ? ' real' : ''}</span>` : ''}${u.palma ? `<span class="badge ok">Palma${u.palma.vec ? ' (' + (u.palma.tipo === 'camara' ? 'cámara' : 'foto') + ')' : ''}</span>` : ''}${u.ejemplo ? '<span class="badge">Ejemplo</span>' : ''}</div></div>
       <button class="btn ${conf ? 'danger' : ''} del" data-act="borrar" data-arg="${u.id}" aria-label="Borrar registro de ${esc(u.nombre)}">${conf ? 'Confirmar' : ic('trash', 18)}</button></div>`;
   }).join('')}<small>Borrar elimina la huella, la palma y los datos de esa persona (derechos ARCO).</small></div>`;
 }
@@ -701,18 +844,27 @@ function vCobroMonto() {
   ${!n ? '<p class="hint">Aún nadie registró huella o palma. Ve a Registro.</p>' : ''}`;
 }
 function vEsperando() {
-  const p = ui.pay, c = p.cobro, real = p.metodo === 'huella' && ui.modo === 'real';
-  const el = elegibles(p.metodo), nh = elegibles('huella').length, np = elegibles('palma').length;
+  const p = ui.pay, c = p.cobro, esPalma = p.metodo === 'palma', real = p.metodo === 'huella' && ui.modo === 'real';
+  const pv = palmaVec(), camara = esPalma && !p.palmaSim, el = elegibles(p.metodo);
+  const nh = elegibles('huella').length, np = elegibles('palma').length + pv.length;
   let zona;
-  if (!el.length) {
-    zona = `<div class="card ctr stack"><b>${p.metodo === 'huella' ? (ui.modo === 'real' ? 'Nadie tiene huella real en este dispositivo' : 'Nadie tiene huella simulada') : 'Nadie ha registrado palma'}</b>
+  if (camara) {
+    if (p.opciones) zona = `<div class="card stack ctr"><b>¿Quién eres?</b><small>Tu palma se parece a más de una registrada. Elige tu nombre para confirmar.</small>
+      <div class="chips" style="justify-content:center">${p.opciones.map(o => `<button class="chip" data-act="pal-elige" data-arg="${o.id}">${esc(o.nombre.split(' ')[0])} · ${o.sim}%</button>`).join('')}</div></div>`;
+    else if (!pv.length) zona = `<div class="card ctr stack"><b>Nadie ha registrado su palma con cámara o foto</b><small>Hazlo en la pestaña Registro, o usa la palma simulada.</small></div>`;
+    else zona = scannerHTML() + (p.error ? `<div class="alert" role="alert">${esc(p.error)}</div>` : '') +
+      `<p class="hint">Normalmente se usa la cámara en vivo. Subir foto es solo para la demo.</p>`;
+    zona += el.length ? `<div class="ctr"><button class="link" data-act="pal-sim">Usar palma simulada (demo)</button></div>` : '';
+  } else if (!el.length) {
+    zona = `<div class="card ctr stack"><b>${p.metodo === 'huella' ? (ui.modo === 'real' ? 'Nadie tiene huella real en este dispositivo' : 'Nadie tiene huella simulada') : 'Nadie tiene palma simulada'}</b>
       <small>${p.metodo === 'huella' && ui.modo === 'real' ? 'Registra tu huella real en Registro o cambia al sensor simulado.' : 'Registra a alguien en la pestaña Registro.'}</small>
       <div class="row2">${p.metodo === 'huella' ? `<button class="btn" data-act="modo">Cambiar sensor</button>` : ''}<button class="btn" data-act="tab" data-arg="registro">Ir a Registro</button></div></div>`;
   } else {
     zona = `${sensorHTML({ estado:p.error ? 'err' : 'idle', icono:p.error ? 'x' : p.metodo, etiqueta:p.metodo === 'huella' ? 'Sensor de huella' : 'Sensor de palma', tipo:real ? 'tap' : 'hold' })}
       <p class="instr" id="hint" aria-live="polite">${real ? '<b>Toca el sensor</b>Tu dispositivo pedirá tu huella.' : p.metodo === 'huella' ? '<b>Mantén tu dedo en el sensor</b>Presiona hasta cerrar el círculo.' : '<b>Mantén tu palma en el sensor</b>Presiona hasta cerrar el círculo.'}</p>
       ${p.error ? `<div class="alert" role="alert">${esc(p.error)}${real ? ' <button class="link" data-act="modo-sim" style="display:inline;padding:0">Usar sensor simulado</button>' : ''}</div>` : ''}
-      ${!real && el.length > 1 ? `<div class="quien"><small>Simulación: ¿quién pone la ${p.metodo === 'huella' ? 'huella' : 'palma'}?</small><div class="chips" style="justify-content:center">${el.map(u => `<button class="chip ${p.quien === u.id ? 'on' : ''}" data-act="quien" data-arg="${u.id}">${esc(u.nombre.split(' ')[0])}</button>`).join('')}</div></div>` : ''}`;
+      ${!real && el.length > 1 ? `<div class="quien"><small>Simulación: ¿quién pone la ${p.metodo === 'huella' ? 'huella' : 'palma'}?</small><div class="chips" style="justify-content:center">${el.map(u => `<button class="chip ${p.quien === u.id ? 'on' : ''}" data-act="quien" data-arg="${u.id}">${esc(u.nombre.split(' ')[0])}</button>`).join('')}</div></div>` : ''}
+      ${esPalma && pv.length ? `<div class="ctr"><button class="link" data-act="pal-real">Usar cámara o foto</button></div>` : ''}`;
   }
   return `
   <div class="cobro-head"><div><small>${esc(c.concepto)}</small><div class="monto sm">${money(c.monto)}</div></div>
@@ -720,7 +872,7 @@ function vEsperando() {
   <div class="seg2" role="group" aria-label="Forma de pago">
     <button data-act="metodo" data-arg="huella" aria-pressed="${p.metodo === 'huella'}" ${nh || ui.modo === 'real' ? '' : 'disabled'}>${ic('finger', 20)}Huella</button>
     <button data-act="metodo" data-arg="palma" aria-pressed="${p.metodo === 'palma'}" ${np ? '' : 'disabled'}>${ic('palm', 20)}Palma</button></div>
-  ${vModo()}
+  ${esPalma ? '' : vModo()}
   ${zona}
   <button class="btn ghost block" data-act="cancelar">Cancelar cobro</button>`;
 }
@@ -750,7 +902,7 @@ function vOk() {
     <div class="r"><span>Pagó</span><span>${esc(r.pagador)}</span></div>
     <div class="r"><span>Cobró</span><span>${esc(r.comercio)}</span></div>
     <div class="r"><span>Concepto</span><span>${esc(r.concepto)}</span></div>
-    <div class="r"><span>Método</span><span>${r.metodo === 'palma' ? 'Palma' : 'Huella'}${r.real ? ' (dispositivo)' : ' (simulada)'}</span></div>
+    <div class="r"><span>Método</span><span>${r.metodo === 'palma' ? 'Palma' : 'Huella'} (${r.fuente === 'camara' ? 'cámara' : r.fuente === 'foto' ? 'foto' : r.real ? 'dispositivo' : 'simulada'})</span></div>
     <div class="r"><span>Folio CoDi</span><span class="mono">${r.folio}</span></div>
     <div class="r"><span>Clave de rastreo</span><span class="mono">${r.claveRastreo}</span></div>
     <div class="r"><span>Fecha</span><span>${fmtFecha(r.ts)}</span></div>
@@ -796,16 +948,17 @@ function vInfo() {
       <li><b>3. Pago</b>Al tocar el sensor, el dispositivo firma un resumen del cobro: monto, concepto, folio y cuenta destino. Si alguien cambia el monto, la firma ya no sirve.</li>
       <li><b>4. Liquidación</b>Con la firma válida se envía la orden por CoDi y se liquida por SPEI, sin comisión por transacción.</li>
       <li><b>5. Límites</b>Hasta el límite que elijas basta tu huella o palma. Arriba se pide también tu PIN, y tres errores cancelan el cobro.</li>
-      <li><b>6. Tus datos</b>No se guarda ninguna imagen de tu huella. Puedes borrar tu registro en cualquier momento.</li>
+      <li><b>6. Tus datos</b>No se guarda ninguna imagen de tu huella ni de tu palma, solo llaves y medidas. Puedes borrar tu registro en cualquier momento.</li>
     </ol>
-    <div class="cols"><div class="card"><h3>Real en este prototipo</h3><ul><li>Biometría del dispositivo con WebAuthn, cuando el navegador lo permite</li><li>Firma del monto y su verificación</li><li>PIN con PBKDF2, límites y vigencia</li><li>Anti repetición y contador</li></ul></div>
-    <div class="card"><h3>Simulado</h3><ul><li>CoDi, SPEI, bancos y saldos</li><li>El sensor de palma</li><li>La huella, si eliges el sensor simulado</li></ul></div></div>
+    <div class="cols"><div class="card"><h3>Real en este prototipo</h3><ul><li>Biometría del dispositivo con WebAuthn, cuando el navegador lo permite</li><li>Palma por cámara o foto: detector de manos en tu navegador, sin enviar la imagen</li><li>Firma del monto y su verificación</li><li>PIN con PBKDF2, límites y vigencia</li><li>Anti repetición y contador</li></ul></div>
+    <div class="card"><h3>Simulado</h3><ul><li>CoDi, SPEI, bancos y saldos</li><li>Lectores de venas de palma</li><li>La huella, si eliges el sensor simulado</li></ul></div></div>
   </div></div>`;
 }
 
 /* ---------- 6. Acciones ---------- */
 let renderKey = '', ultimaPos = 0;
 function render() {
+  cerrarCamara();
   const main = $('#main'), key = ui.tab + (ui.tab === 'cobrar' ? ui.pay.stage : '') + (ui.tab === 'registro' ? ui.reg.step : '');
   const pos = main ? main.scrollTop : 0;
   $('#app').innerHTML = vShell();
@@ -901,11 +1054,12 @@ async function regNext() {
 }
 
 /* --- Cobro --- */
-const elegibles = metodo => db.usuarios.filter(u => { const m = u[metodo]; if (!m) return false; if (metodo === 'palma') return true; return ui.modo === 'real' ? m.real : !m.real; });
+const elegibles = metodo => db.usuarios.filter(u => { const m = u[metodo]; if (!m) return false; if (metodo === 'palma') return !m.vec; return ui.modo === 'real' ? m.real : !m.real; });
+const palmaVec = () => db.usuarios.filter(u => u.palma && u.palma.vec);
 function iniciarCobro() {
   const p = ui.pay; if (p.monto <= 0) return;
   p.cobro = CoDi.crearCobro({ monto:p.monto, concepto:(p.concepto || '').trim() || 'Compra' });
-  p.metodo = elegibles('huella').length || ui.modo === 'real' ? 'huella' : 'palma';
+  p.metodo = elegibles('huella').length || ui.modo === 'real' ? 'huella' : 'palma'; p.palmaSim = !palmaVec().length; p.opciones = null; p.fuente = null;
   elegirQuien(); p.stage = 'esperando'; p.error = ''; p.pin = ''; p.pinTry = 0;
   log('CODI', `Cobro ${p.cobro.folio} por ${money(p.monto)} (${p.cobro.concepto}). Comisión $0.00. Vence en 2 minutos.`);
   cuentaRegresiva(); render();
@@ -928,7 +1082,7 @@ function fallar(f) { ui.pay.fallo = f; ui.pay.stage = 'error'; ui.pay.busy = fal
 
 async function escanear() {
   const p = ui.pay; if (p.busy || p.stage !== 'esperando') return;
-  p.busy = true; p.error = '';
+  p.busy = true; p.error = ''; p.fuente = null;
   const usarReal = p.metodo === 'huella' && ui.modo === 'real', sensor = $('#sensor');
   try {
     const desafio = await CoDi.desafio(p.cobro);
@@ -944,20 +1098,55 @@ async function escanear() {
       log('BIOMETRÍA', `${p.metodo === 'huella' ? 'Huella' : 'Palma'} reconocida: ${u.nombre} (sensor simulado).`);
       res = await autorizarSim(u, p.metodo, desafio);
     }
-    const m = res.usuario[p.metodo]; if (res.ok) { m.signCount = res.contador; persist(); }
-    log('CRIPTO', res.ok ? `Firma válida de ${res.usuario.nombre}. Contador ${res.contador}.` : 'La firma NO es válida: ' + Object.entries(res.checks).filter(([, v]) => !v).map(([k]) => k).join(', '));
-    p.pend = { ...res, desafio:hex(desafio) };
-    if (!res.ok) { p.busy = false; throw new Error('La firma no se pudo validar. Intenta de nuevo.'); }
-    p.busy = false;
-    if (p.cobro.monto > res.usuario.limite) {
-      p.stage = 'pin'; p.pin = ''; p.pinTry = 0; p.error = '';
-      log('SEGURIDAD', `El monto ${money(p.cobro.monto)} supera el límite sin PIN (${money(res.usuario.limite)}). Se pide PIN.`);
-      render();
-    } else await procesar();
+    await terminarAutorizacion(res, desafio);
   } catch (e) {
     p.busy = false; p.error = errBio(e); log('SEGURIDAD', 'Biometría no completada: ' + (e.name || e.message));
     if (p.stage === 'esperando') render();
   }
+}
+
+/* Lo que sigue a una biometría válida, sea huella o palma: registrar la firma y pedir PIN si el monto lo exige */
+async function terminarAutorizacion(res, desafio) {
+  const p = ui.pay, m = res.usuario[p.metodo];
+  if (res.ok) { m.signCount = res.contador; persist(); }
+  log('CRIPTO', res.ok ? `Firma válida de ${res.usuario.nombre}. Contador ${res.contador}.` : 'La firma NO es válida: ' + Object.entries(res.checks).filter(([, v]) => !v).map(([k]) => k).join(', '));
+  p.pend = { ...res, desafio:hex(desafio) };
+  if (!res.ok) { p.busy = false; throw new Error('La firma no se pudo validar. Intenta de nuevo.'); }
+  p.busy = false;
+  if (p.cobro.monto > res.usuario.limite) {
+    p.stage = 'pin'; p.pin = ''; p.pinTry = 0; p.error = '';
+    log('SEGURIDAD', `El monto ${money(p.cobro.monto)} supera el límite sin PIN (${money(res.usuario.limite)}). Se pide PIN.`);
+    render();
+  } else await procesar();
+}
+
+/* Palma leída con cámara o foto: identificar, firmar y seguir */
+async function regPalmaVec(vec, origen) {
+  const r = ui.reg; r.palma = { ...(await crearLlaveSim()), vec, tipo:origen };
+  log('BIOMETRÍA', `Palma registrada por ${origen === 'camara' ? 'cámara' : 'foto'}: ${vec.length} medidas guardadas, la imagen no.`);
+  log('CRIPTO', 'Par de llaves ECDSA P-256 creado para la palma.');
+  render();
+}
+async function palmaPago(vec, origen) {
+  const p = ui.pay; if (p.busy || p.stage !== 'esperando') return;
+  const rec = reconocerPalma(vec);
+  if (rec.estado === 'no') {
+    p.error = rec.mejor ? `No reconocimos tu palma (similitud ${simPalma(rec.mejor.d)}%). Abre bien la mano e intenta otra vez.` : 'Nadie tiene la palma registrada con cámara o foto.';
+    log('SEGURIDAD', 'Palma no reconocida: no se autoriza el cobro.'); return render();
+  }
+  if (rec.estado === 'ambiguo') {
+    p.opciones = rec.opciones.map(x => ({ id:x.u.id, nombre:x.u.nombre, sim:simPalma(x.d), d:x.d })); p.fuente = origen;
+    log('SEGURIDAD', 'La palma se parece a varias personas registradas: se pide confirmar quién es.'); return render();
+  }
+  await autorizarPalma(rec.mejor.u, rec.mejor.d, origen);
+}
+async function autorizarPalma(u, d, origen) {
+  const p = ui.pay; p.busy = true; p.error = ''; p.opciones = null; p.fuente = origen;
+  try {
+    const desafio = await CoDi.desafio(p.cobro);
+    log('BIOMETRÍA', `Palma reconocida: ${u.nombre} (similitud ${simPalma(d)}%, ${origen === 'camara' ? 'cámara' : 'foto'}).`);
+    await terminarAutorizacion(await autorizarSim(u, 'palma', desafio), desafio);
+  } catch (e) { p.busy = false; p.error = errBio(e); render(); }
 }
 
 async function procesar() {
@@ -975,7 +1164,7 @@ async function procesar() {
     p.pasos[3].s = 'ok'; render(); await sleep(350);
     const ms = Math.round(performance.now() - t0);
     db.movs.unshift({ folio:c.folio, monto:c.monto, concepto:c.concepto, metodo:p.metodo, ts:Date.now(), estado:'ok', usuarioId:u.id, usuarioNombre:u.nombre, claveRastreo:liq.claveRastreo, comision:0 }); persist();
-    p.recibo = { monto:c.monto, concepto:c.concepto, pagador:u.nombre, comercio:db.comercio.nombre, metodo:p.metodo, real:res.real, folio:c.folio, claveRastreo:liq.claveRastreo, ts:Date.now(), checks:res.checks, desafio:res.desafio, credId:res.credId, contador:res.contador };
+    p.recibo = { monto:c.monto, concepto:c.concepto, pagador:u.nombre, comercio:db.comercio.nombre, metodo:p.metodo, real:res.real, fuente:p.fuente, folio:c.folio, claveRastreo:liq.claveRastreo, ts:Date.now(), checks:res.checks, desafio:res.desafio, credId:res.credId, contador:res.contador };
     log('SPEI', `Liquidado ${money(c.monto)} a ${db.comercio.nombre}. Clave de rastreo ${liq.claveRastreo}. Duración de la demo: ${(ms / 1000).toFixed(1)} s.`);
     p.stage = 'ok'; p.busy = false; navigator.vibrate && navigator.vibrate([40, 40, 80]);
   } catch (e) {
@@ -1029,13 +1218,18 @@ function act(a, arg) {
     case 'concepto': p.concepto = arg; { const i = $('#f-concepto'); if (i) i.value = arg; } break;
     case 'key': { let v = p.monto; if (arg === 'del') v = Math.floor(v / 10); else v = v * (arg === '00' ? 100 : 10) + (arg === '00' ? 0 : Number(arg)); if (v <= MAX) p.monto = v; actualizarMonto(); break; }
     case 'cobrar-go': iniciarCobro(); break;
-    case 'metodo': p.metodo = arg; p.error = ''; elegirQuien(); render(); break;
+    case 'metodo': p.metodo = arg; p.error = ''; p.opciones = null; elegirQuien(); render(); break;
     case 'quien': p.quien = arg; render(); break;
     case 'pin-key': pinTecla(arg); break;
     case 'cancelar': log('SISTEMA', `Cobro ${p.cobro ? p.cobro.folio : ''} cancelado por el comercio.`); resetPay(); render(); break;
     case 'nuevo': resetPay(); render(); break;
     case 'reintentar': p.stage = 'esperando'; render(); break;
     case 'copiar': try { navigator.clipboard.writeText(comprobante()).then(() => toast('Comprobante copiado'), () => toast('No se pudo copiar')); } catch (e) { toast('No se pudo copiar'); } break;
+    case 'pal-cam': palmaCamara(ui.tab === 'registro' ? regPalmaVec : palmaPago); break;
+    case 'pal-foto': { const f = $('#pal-file'); if (f) f.click(); break; }
+    case 'pal-sim': if (ui.tab === 'registro') r.palmaSim = true; else { p.palmaSim = true; p.opciones = null; p.error = ''; elegirQuien(); } render(); break;
+    case 'pal-real': if (ui.tab === 'registro') r.palmaSim = false; else { p.palmaSim = false; p.error = ''; } render(); break;
+    case 'pal-elige': { const o = (p.opciones || []).find(x => x.id === arg), u = o && db.usuarios.find(x => x.id === arg); if (u) { log('SEGURIDAD', `${u.nombre} confirmó su identidad en pantalla.`); autorizarPalma(u, o.d, p.fuente); } break; }
     case 'reset': if (ui.confirmReset) { seedDB().then(d => { db = d; persist(); ui.confirmReset = false; ui.reg = nuevoReg(); resetPay(); logs.length = 0; log('SISTEMA', 'Demo reiniciada con datos de ejemplo.'); render(); }); } else { ui.confirmReset = true; render(); } break;
   }
 }
@@ -1053,6 +1247,7 @@ function cambiarModo() {
 /* Entradas de texto: se guardan sin volver a pintar */
 function alEscribir(e) {
   const t = e.target, f = t.dataset.f;
+  if (t.id === 'pal-file') { const arch = t.files && t.files[0]; t.value = ''; palmaFoto(arch, ui.tab === 'registro' ? regPalmaVec : palmaPago); return; }
   if (t.dataset.pay === 'concepto') { ui.pay.concepto = t.value; return; }
   if (!f) return;
   const d = ui.reg.data;
