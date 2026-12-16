@@ -498,7 +498,14 @@ const Palma = {
     if (!this.cargando) this.cargando = (async () => {
       const mod = await import(this.base + 'vision_bundle.mjs');
       const fs = await mod.FilesetResolver.forVisionTasks(this.base + 'wasm');
-      this.lm = await mod.HandLandmarker.createFromOptions(fs, { baseOptions:{ modelAssetPath:this.base + 'hand_landmarker.task', delegate:'CPU' }, runningMode:'IMAGE', numHands:1 });
+      const crear = base => mod.HandLandmarker.createFromOptions(fs, { baseOptions:{ ...base, delegate:'CPU' }, runningMode:'IMAGE', numHands:1 });
+      try { this.lm = await crear({ modelAssetPath:this.base + 'hand_landmarker.task' }); }
+      catch (e) {
+        /* Algunos alojamientos no sirven archivos .task (por ejemplo el visor de artefactos de Claude).
+           Ahí se publica una copia del modelo en base64 como modelo.mjs; en el repositorio no hace falta. */
+        const m = await import(this.base + 'modelo.mjs').catch(() => null); if (!m) throw e;
+        this.lm = await crear({ modelAssetBuffer:Uint8Array.from(atob(m.default), c => c.charCodeAt(0)) });
+      }
       return this.lm;
     })().catch(e => { this.cargando = null; throw e; });
     return this.cargando;
@@ -543,11 +550,13 @@ function dibujarMano(cv, r, W, H, bien, sobreFoto) {
   g.beginPath(); for (const [a, b] of CONEXIONES) { g.moveTo(p[a][0], p[a][1]); g.lineTo(p[b][0], p[b][1]); } g.stroke();
   g.fillStyle = '#fff'; for (const [x, y] of p) { g.beginPath(); g.arc(x, y, 2.6 * k, 0, 7); g.fill(); }
 }
+/* El detector de MediaPipe necesita WebGL aunque corra en CPU: sin él falla con un error poco claro */
+const msgPalma = (e, base) => /activeTexture|webgl|createShader|getContext/i.test((e && e.message) || String(e)) ? 'Este navegador no tiene WebGL activo y el detector de manos lo necesita. Prueba en otro navegador, o usa la palma simulada.' : base;
 async function palmaCamara(alVec) {
   if (Cam.activo) return;
   camEstado('cargando', 'Cargando el detector de manos…');
   try { await Palma.cargar(); }
-  catch (e) { camEstado('err', 'No se pudo cargar el detector de manos. Abre la página desde un servidor (localhost o HTTPS), no como archivo.'); log('SISTEMA', 'Detector de palma no disponible: ' + ((e && e.message) || e)); return; }
+  catch (e) { camEstado('err', msgPalma(e, 'No se pudo cargar el detector de manos. Abre la página desde un servidor (localhost o HTTPS), no como archivo.')); log('SISTEMA', 'Detector de palma no disponible: ' + ((e && e.message) || e)); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return camEstado('err', 'Este navegador no permite usar la cámara. Sube una foto de tu palma.');
   try { Cam.stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user', width:{ ideal:640 }, height:{ ideal:480 } }, audio:false }); }
   catch (e) { return camEstado('err', e && e.name === 'NotAllowedError' ? 'No hay permiso para usar la cámara. Revisa los permisos del navegador o sube una foto.' : 'No se encontró una cámara. Sube una foto de tu palma.'); }
@@ -561,7 +570,7 @@ async function palmaCamara(alVec) {
     Cam.raf = requestAnimationFrame(bucle);
     if (ts - ultimo < 100 || v.readyState < 2 || !v.videoWidth) return;
     ultimo = ts;
-    let r; try { r = Palma.lm.detect(v); } catch (e) { return; }
+    let r; try { r = Palma.lm.detect(v); } catch (e) { log('SISTEMA', 'Error del detector de palma: ' + ((e && e.message) || e)); cerrarCamara(); camEstado('err', msgPalma(e, 'No se pudo analizar la imagen de la cámara. Sube una foto de tu palma.')); return; }
     const W = v.videoWidth, H = v.videoHeight, ev = Palma.evaluar(r, W, H, 'camara', previa);
     dibujarMano(ov, r, W, H, ev.ok); if (ev.pos) previa = ev.pos;
     if (ev.ok) { muestras.push(ev.vec); camEstado('camara', 'Perfecto, no muevas la mano…'); }
@@ -584,7 +593,7 @@ async function palmaFoto(archivo, alVec) {
     if (!ev.ok) { camEstado('foto', 'Esta foto no sirve. ' + MOTIVOS[ev.motivo] + ' Prueba con otra.'); return; }
     camEstado('foto', 'Palma leída.'); alVec(ev.vec, 'foto');
   } catch (e) {
-    camEstado('err', 'No se pudo leer la foto o cargar el detector. Abre la página desde un servidor (localhost o HTTPS).'); log('SISTEMA', 'Error con la foto de palma: ' + ((e && e.message) || e));
+    camEstado('err', msgPalma(e, 'No se pudo leer la foto o cargar el detector. Abre la página desde un servidor (localhost o HTTPS).')); log('SISTEMA', 'Error con la foto de palma: ' + ((e && e.message) || e));
   }
 }
 
